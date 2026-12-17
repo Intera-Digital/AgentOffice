@@ -65,6 +65,7 @@ export const PET_KINDS: readonly PetKind[] = ["cat", "dog", "both", "none"];
 export const SEASONS: readonly Season[] = ["christmas", "halloween", "valentine"];
 
 export interface OfficeConfig {
+  uptimeKumaToken?: string;
   office: {
     name: string;
     /** IANA zone used for the clock and daylight; defaults to the server's. */
@@ -141,6 +142,7 @@ export function normaliseConfig(raw: unknown, warn: (msg: string) => void = () =
   const str = (v: unknown, d: string) => (typeof v === "string" && v.trim() ? v : d);
 
   const cfg: OfficeConfig = {
+    uptimeKumaToken: str(raw.uptimeKumaToken, ""),
     office: {
       name: str(office.name, DEFAULT_CONFIG.office.name),
       timezone: typeof office.timezone === "string" ? office.timezone : undefined,

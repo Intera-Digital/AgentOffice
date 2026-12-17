@@ -48,6 +48,29 @@ export function createHttpServer({ hub, office, log, now, tls }: HttpOptions): H
     try {
       const url = new URL(req.url ?? "/", "http://office");
       switch (url.pathname) {
+        case "/api/v1/uptime-kuma": {
+          const token = hub.config.uptimeKumaToken;
+          if (!token) return json(res, 404, { error: "Receiver disabled" });
+          if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+          if (!allowed(req, [token])) return json(res, 401, { error: "Invalid webhook token" });
+          let data;
+          try { data = JSON.parse(await readBody(req)); }
+          catch { return json(res, 400, { error: "Expected JSON under 1 MB" }); }
+          if (data?.monitor === null && data?.heartbeat === null) return json(res, 200, { ok: true });
+          const id = data?.monitor?.id ?? data?.monitorId;
+          const status = data?.heartbeat?.status ?? data?.status;
+          if (!["string", "number"].includes(typeof id) || !String(id).trim() || String(id).length > 100)
+            return json(res, 400, { error: "Missing or invalid monitor ID" });
+          if ([2, 3].includes(status)) return json(res, 200, { ok: true });
+          if (![0, 1, "up", "down"].includes(status)) return json(res, 400, { error: "Invalid heartbeat status" });
+          const time = data.heartbeat?.time ?? data.time;
+          const utc = typeof time === "string" && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?$/.test(time);
+          const at = time == null ? now() : Date.parse(utc ? time.replace(" ", "T") + "Z" : time) / 1000;
+          if (!Number.isFinite(at)) return json(res, 400, { error: "Invalid heartbeat time" });
+          const name = String(data.monitor?.name ?? data.name ?? id).slice(0, 100);
+          const ok = office.heartbeat(String(id), name, status === 1 || status === "up", at);
+          return json(res, ok ? 200 : 409, ok ? { ok } : { error: "All server racks occupied" });
+        }
         case "/api/v1/events":
           return await events(req, res);
         case "/api/v1/info": {

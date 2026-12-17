@@ -44,6 +44,7 @@ export interface WorldEvents {
 export class World {
   people = new Map<string, Person>();
   cats = new Map<string, Cat>();
+  monitors: NonNullable<InitMessage["monitors"]> = [];
   layout: LayoutView | null = null;
   feed: FeedItem[] = [];
   board: Board = [[], [], []];
@@ -75,6 +76,7 @@ export class World {
     this.feed = m.feed;
     this.board = m.board;
     this.sources = m.sources;
+    this.monitors = m.monitors ?? [];
     this.people.clear();
     this.cats.clear();
     clearPeopleCache();
@@ -89,6 +91,7 @@ export class World {
   patch(m: PatchMessage): void {
     // Drift towards the server clock slowly so walkers don't jump.
     this.skew += clamp(m.now - Date.now() / 1000 - this.skew, -0.05, 0.05);
+    if (m.monitors) this.monitors = m.monitors;
     if (m.layout) {
       this.layout = m.layout;
       this.events.layout?.(m.layout, false);

@@ -18,7 +18,7 @@ let base: string;
 
 before(async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-office-net-"));
-  writeFileSync(join(dir, "office.yaml"), "clients:\n  password: open sesame\nconnectors:\n  tokens: [send]\n");
+  writeFileSync(join(dir, "office.yaml"), "uptimeKumaToken: kuma\nclients:\n  password: open sesame\nconnectors:\n  tokens: [send]\n");
   const store = new ConfigStore(join(dir, "office.yaml"));
   store.load();
   const office = new Office({ name: "Net", timezone: "UTC", speed: 2, pet: "none" });
@@ -54,6 +54,17 @@ test("info is public and reports the protocol", async () => {
   assert.equal(info.protocol, PROTOCOL_VERSION);
   assert.equal(info.app, "agent-office-server");
   assert.equal(info.passwordRequired, true);
+});
+
+test("Kuma receiver authenticates and accepts test and monitor notifications", async () => {
+  const send = (token: string, body: unknown) => fetch(base + "/api/v1/uptime-kuma", {
+    method: "POST", headers: { authorization: "Bearer " + token }, body: JSON.stringify(body),
+  });
+  const probe = { monitor: null, heartbeat: null, msg: "test" };
+  assert.equal((await send("send", probe)).status, 401);
+  assert.equal((await send("kuma", probe)).status, 200);
+  assert.equal((await send("kuma", {})).status, 400);
+  assert.equal((await send("kuma", { monitor: { id: 7, name: "Website" }, heartbeat: { status: 0, time: "2026-12-17 09:00:00" } })).status, 200);
 });
 
 test("connectors need the connector token", async () => {

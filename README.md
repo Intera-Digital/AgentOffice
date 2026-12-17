@@ -42,6 +42,67 @@ npm run dummy -- --agents 12
 
 While the dummy runs, type `add 20`, `ask`, `fail`, `block`, `done`, `pause`, `meet` or `remove 5` into its terminal to make things happen. `npm run dev` does the same as `npm start` but rebuilds and restarts on change. `npm run server`, `npm run client` and `npm run dummy` start each app on its own.
 
+## Install the server and connectors
+
+Start with the server, then set up whichever connectors you use. These commands run from a checkout of this repository. On each machine that will run an Agent Office process, install Node.js 23.6 or later and run `npm ci` from the repository root. For machines without a source checkout, see [Building the apps](#building-the-apps) for the single-file executables.
+
+### 1. Office server
+
+Run `npm run server` once on the host that will receive events. It creates `office.yaml` in the directory where you ran npm. Stop the server with Ctrl+C and edit the existing settings in that file. Replace the example address with the host's LAN IP and choose three separate secrets. You can generate each secret with `openssl rand -hex 32`.
+
+```yaml
+server:
+  host: 192.168.1.50
+  port: 4300
+clients:
+  password: "YOUR-VIEWER-PASSWORD"
+connectors:
+  tokens: ["YOUR-CONNECTOR-TOKEN"]
+uptimeKumaToken: "YOUR-KUMA-TOKEN"
+```
+
+Start `npm run server` again and leave it running. From a machine on the same LAN, run `curl http://192.168.1.50:4300/api/v1/info` using the server's IP. The JSON response should identify `agent-office-server`. If it is unreachable, check the listening address and firewall access to port 4300. Use HTTPS when crossing untrusted networks as described under [Running across machines](#running-across-machines).
+
+### 2. Uptime Kuma on your NAS
+
+The webhook receiver runs inside the office server. Setting the top-level `uptimeKumaToken` above enables it. In Kuma, open **Settings → Notifications → Setup Notification**, select **Webhook**, and enter:
+
+| Setting | Value |
+|---|---|
+| URL | `http://192.168.1.50:4300/api/v1/uptime-kuma` (use the office server's LAN address or HTTPS endpoint) |
+| Method and body | POST, default JSON |
+| Additional Headers | `{"Authorization":"Bearer YOUR-KUMA-TOKEN"}` |
+
+Click **Test** to verify delivery, save the notification, then enable it on each website monitor. Empty racks stay dark after a test. A site's first real up or down notification assigns it a rack and lights it green or red.
+
+### 3. GitHub Actions connector
+
+Use a machine that can reach both GitHub and the office server. Set `AGENT_OFFICE_TOKEN` to a value from `connectors.tokens`. For GitHub access, sign in with `gh auth login` or set `GITHUB_TOKEN` to a token with Actions read access to the repositories you want to watch.
+
+```bash
+export AGENT_OFFICE_URL=http://192.168.1.50:4300
+export AGENT_OFFICE_TOKEN='YOUR-CONNECTOR-TOKEN'
+npm run github -- --repo OWNER/REPO --once
+npm run github -- --repo OWNER/REPO
+```
+
+Replace `OWNER/REPO` with your repository. The first command previews a poll. Leave the second running to send updates. When a runner picks up a workflow job, its agent should appear in the office. See [GitHub Actions](#github-actions) for multiple repositories, organisations and idle self-hosted runners.
+
+### 4. Paperclip connector
+
+Run this on the Paperclip host or another machine that can reach its API and the office server. Set `PAPERCLIP_URL` to the Paperclip instance as seen from that machine. For an authenticated instance, set `PAPERCLIP_API_KEY` to a Paperclip board API key. You can omit this key for a local trusted instance.
+
+```bash
+export PAPERCLIP_URL=http://localhost:3100
+export PAPERCLIP_API_KEY='YOUR-PAPERCLIP-BOARD-KEY'
+export AGENT_OFFICE_URL=http://192.168.1.50:4300
+export AGENT_OFFICE_TOKEN='YOUR-CONNECTOR-TOKEN'
+npm run paperclip -- --once
+npm run paperclip
+```
+
+The preview shows what the connector reads. Leave the final command running to see Paperclip agents and their activities in the office. See [Paperclip](#paperclip) for board key creation and company filtering.
+
 ## Building the apps
 
 ```bash
@@ -198,6 +259,18 @@ How GitHub Actions shows up in the office:
 Each runner is one agent: its key is the runner's id (`github:runner-<id>`). Runners get people's names, all different among those in the office, and the Ops persona. Change a self-hosted runner's name in `office.yaml` if you like.
 
 Other connectors can bring in one-off agents the same way, with `temporary: true` in `agent.hello`.
+
+## Uptime Kuma
+
+Set a dedicated top-level secret in `office.yaml` to enable the receiver and seat Sam, the permanent Ops agent, in Operations.
+
+```yaml
+uptimeKumaToken: replace-with-a-long-random-secret
+```
+
+On the NAS, add a Webhook notification in Uptime Kuma. Use POST with the default JSON body, set the URL to `https://YOUR-OFFICE-HOST/api/v1/uptime-kuma` (include the office server port if needed), and enter `{"Authorization":"Bearer replace-with-a-long-random-secret"}` in Additional Headers. Test the notification, then enable it on the site monitors. The test acknowledges delivery. Each site's first real notification assigns it a whole rack. For a custom JSON body use `monitorId`, `name`, `status` (up/down), and an optional ISO timestamp in `time`.
+
+The room has ten racks in two rows, with aisles between cabinets and a service position in front of each rack. Each site keeps its rack across restarts. Older saves with more than ten sites get enough racks to retain every site. A down event makes Sam panic and the whole rack blink red and smoke. On recovery Sam walks to the rack and works for five seconds before it blinks green. He handles one repair at a time and returns to his desk afterward.
 
 ## The floor plan
 

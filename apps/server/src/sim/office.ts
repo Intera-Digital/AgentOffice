@@ -13,6 +13,7 @@ import type {
   FeedType,
   Icon,
   InitMessage,
+  MonitorView,
   Look,
   PatchMessage,
   PersonStatus,
@@ -70,6 +71,7 @@ export interface Record_ {
 }
 
 export interface SavedState {
+  monitors?: MonitorView[];
   version: 1;
   records: Record<string, Record_>;
   pods: Record<string, { order: number; slots: Array<string | null> }>;
@@ -78,6 +80,7 @@ export interface SavedState {
 }
 
 type Step =
+  | { repaired: string }
   | { go: Point; raw?: boolean; mug?: boolean; carry?: boolean; rush?: boolean }
   | {
       wait: number; pose?: Pose; dir?: number; icon?: Icon; talk?: boolean;
@@ -246,6 +249,9 @@ export class Office {
   private readonly extras = new Map<string, Person>();
   private managerProfile: Profile | null;
   private ownerProfile: Profile | null;
+  readonly monitors: MonitorView[];
+  private monitorsChanged = false;
+  private repairing: string | null = null;
   private nextVisit = 0;
   private visitSeq = 0;
   private season: Season | null = null;
@@ -277,6 +283,7 @@ export class Office {
     this.random = options.random ?? Math.random;
     this.season = this.seasonNow();
     const saved = options.saved;
+    this.monitors = saved?.monitors ?? [];
     this.records = saved?.records ?? {};
     this.pods = saved?.pods ?? {};
     this.feed = saved?.feed ?? [];
@@ -508,6 +515,28 @@ export class Office {
     return () => this.listeners.delete(listener);
   }
 
+  heartbeat(id: string, name: string, up: boolean, at: number): boolean {
+    let site = this.monitors.find(m => m.id === id);
+    if (site && at <= site.at) return true;
+    const previous = site?.state;
+    if (!site) {
+      if (this.monitors.length >= this.layout.servers.spots.length) return false;
+      site = { id, slot: this.monitors.length, name, at, state: "up" };
+      this.monitors.push(site);
+    }
+    site.at = at;
+    site.name = name;
+    site.state = up ? (previous && previous !== "up" ? "repairing" : "up") : "down";
+    this.monitorsChanged = true;
+    const ops = this.people.get("@ops");
+    if (ops && !up && previous !== "down") {
+      ops.flash = { icon: "alert", until: this.now + 5 };
+      this.speak(ops, name + " is down!", 5);
+    }
+    if (ops && (!this.repairing || (this.repairing === id && !up)) && previous !== site.state) this.behave(ops);
+    return true;
+  }
+
   init(sources: InitMessage["sources"] = []): InitMessage {
     return {
       t: "init",
@@ -523,6 +552,7 @@ export class Office {
       feed: this.feed.slice(0, 80),
       board: this.boardView(),
       sources,
+      monitors: this.monitors,
     };
   }
 
@@ -617,7 +647,7 @@ export class Office {
     for (const p of this.people.values()) {
       records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, since: p.since };
     }
-    return { version: 1, records, pods: this.pods, feed: this.feed, totals: this.totals };
+    return { version: 1, monitors: this.monitors, records, pods: this.pods, feed: this.feed, totals: this.totals };
   }
 
   // ─── Seating ───────────────────────────────────────────────────────────────
@@ -680,7 +710,7 @@ export class Office {
 
     // Rooms for everyone with a desk, here or not, so the office keeps its shape while they're out.
     const desked = Object.values(pods).reduce((n, pod) => n + pod.slots.filter(Boolean).length, 0);
-    const layout = buildLayout(inputs, roomsFor(Math.max(present.length, desked)), { season: this.season, reception: !!this.managerProfile });
+    const layout = buildLayout(inputs, roomsFor(Math.max(present.length, desked)), { season: this.season, reception: !!this.managerProfile, savedSites: this.monitors.length });
     const shape = JSON.stringify([layout.W, layout.D, layout.items, layout.pods]);
     const changed = shape !== this.shape;
     if (changed) this.layoutChanged = true;
@@ -1074,6 +1104,22 @@ export class Office {
     if (!seat) return;
     const sit = (extra: Partial<Extract<Step, { wait: number }>> = {}): Step[] => [{ go: seat }, { wait: FOREVER, pose: "sit", dir: 0, ...extra }];
 
+    if (p.id === "@ops") {
+      const job = this.monitors.find(m => m.id === this.repairing && m.state === "repairing") ??
+        this.monitors.find(m => m.state === "repairing");
+      this.repairing = job?.id ?? null;
+      if (!job) {
+        if (p.flash?.icon === "alert" && p.flash.until > this.now) {
+          return this.queue(p, "Responding to an outage", [{ wait: p.flash.until - this.now, icon: "alert" }, ...sit()]);
+        }
+        return this.queue(p, "Monitoring sites", sit());
+      }
+      const rack = job.slot;
+      return this.queue(p, "Repairing " + job.name, [
+        { go: L.servers.spots[rack], rush: true }, { wait: 5, icon: "gear", dir: 3 }, { repaired: job.id },
+      ]);
+    }
+
     // In a meeting: go to their place in the room and stay until it ends.
     if (p.place && (p.st === "working" || p.st === "idle")) {
       const place = p.place;
@@ -1166,7 +1212,7 @@ export class Office {
         const sofa = nap ? spot : this.near(p, S.sofa);
         steps = [
           ...(nap ? [] : [{ go: spot! }, { wait: 3, dir: 2 }]),
-          ...(sofa ? [{ go: [1.6, sofa[1]] as Point }, { go: sofa, raw: true }, { wait: between(14, 30), pose: (nap ? "nap" : "sofa") as Pose, dir: 0, icon: (nap ? "zzz" : "book") as Icon }] : []),
+          ...(sofa ? [{ go: [sofa[0] + 0.65, sofa[1]] as Point }, { go: sofa, raw: true }, { wait: between(14, 30), pose: (nap ? "nap" : "sofa") as Pose, dir: 0, icon: (nap ? "zzz" : "book") as Icon }] : []),
         ];
         this.queue(p, nap ? "Having a nap" : "Reading", steps);
         p.spot = sofa || spot;
@@ -1264,6 +1310,15 @@ export class Office {
       }
       return;
     }
+    if ("repaired" in step) {
+      const site = this.monitors.find(m => m.id === step.repaired);
+      if (site?.state === "repairing") {
+        site.state = "up";
+        this.monitorsChanged = true;
+      }
+      this.repairing = null;
+      return this.behave(p);
+    }
     if ("end" in step && p.kind !== "agent") {
       this.extras.delete(p.id);
       this.dirty.delete(p);
@@ -1289,6 +1344,7 @@ export class Office {
       if (step.carry != null) p.carry = step.carry;
       p.until = this.now + pathLength(p.path) / (this.speed * p.pace);
     } else {
+      if (p.id === "@ops" && step.pose === "sit") p.act = "Monitoring sites";
       p.pose = step.pose ?? "stand";
       p.dir = step.dir ?? p.dir;
       p.icon = step.icon ?? null;
@@ -1427,8 +1483,10 @@ export class Office {
   }
 
   private flush(): void {
-    if (!this.dirty.size && !this.gone.length && !this.news.length && !this.layoutChanged && !this.boardChanged && !this.companyChanged) return;
+    if (!this.monitorsChanged && !this.dirty.size && !this.gone.length && !this.news.length && !this.layoutChanged && !this.boardChanged && !this.companyChanged) return;
     const patch: PatchMessage = { t: "patch", now: this.now };
+    if (this.monitorsChanged) patch.monitors = this.monitors;
+    this.monitorsChanged = false;
     if (this.layoutChanged) patch.layout = layoutView(this.layout);
     if (this.dirty.size) {
       const people: PersonView[] = [];

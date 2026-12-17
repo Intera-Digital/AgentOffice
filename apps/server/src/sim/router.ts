@@ -16,6 +16,8 @@ export function makeRouter({ W, D, solid, areas }: { W: number; D: number; solid
   const rows = Math.ceil(D * 2);
   const blocked = new Uint8Array(cols * rows);
   const centre = (i: number) => i / 2 + 0.25;
+  const onFloor = (x: number, y: number) => x >= 0 && y >= 0 && x < W && y < D &&
+    (!areas || areas.some(a => x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h));
 
   // Outside the floor areas is outdoors.
   if (areas) {
@@ -44,7 +46,7 @@ export function makeRouter({ W, D, solid, areas }: { W: number; D: number; solid
   const nearestFree = (x: number, y: number): number => {
     const c0 = clamp(x * 2, cols);
     const r0 = clamp(y * 2, rows);
-    for (let ring = 0; ring < 12; ring++) {
+    for (let ring = 0; ring < Math.max(cols, rows); ring++) {
       let best = -1;
       let bestDist = Infinity;
       for (let dr = -ring; dr <= ring; dr++) {
@@ -62,7 +64,7 @@ export function makeRouter({ W, D, solid, areas }: { W: number; D: number; solid
       }
       if (best >= 0) return best;
     }
-    return r0 * cols + c0;
+    return -1;
   };
 
   const prev = new Int32Array(cols * rows);
@@ -71,6 +73,9 @@ export function makeRouter({ W, D, solid, areas }: { W: number; D: number; solid
   return (ax, ay, bx, by) => {
     const start = nearestFree(ax, ay);
     const end = nearestFree(bx, by);
+    if (start < 0 || end < 0) return [[ax, ay]];
+    const cellPoint = (cell: number): Point => [centre(cell % cols), centre(Math.floor(cell / cols))];
+    const origin: Point = onFloor(ax, ay) ? [ax, ay] : cellPoint(start);
     prev.fill(-1);
     prev[start] = start;
     queue[0] = start;
@@ -89,9 +94,11 @@ export function makeRouter({ W, D, solid, areas }: { W: number; D: number; solid
         queue[tail++] = ni;
       }
     }
-    const path: Point[] = [[bx, by]];
-    if (prev[end] >= 0) for (let v = end; v !== start; v = prev[v]) path.unshift([centre(v % cols), centre((v / cols) | 0)]);
-    path.unshift([ax, ay]);
+    if (prev[end] < 0) return [origin];
+    const path: Point[] = onFloor(bx, by) ? [[bx, by]] : [];
+    for (let v = end; v !== start; v = prev[v]) path.unshift(cellPoint(v));
+    path.unshift(cellPoint(start));
+    path.unshift(origin);
     return path.filter((p, i) => {
       const a = path[i - 1];
       const b = path[i + 1];

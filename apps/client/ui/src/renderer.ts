@@ -632,11 +632,14 @@ export class Renderer {
       });
     }
     if (it.k === "rack") {
+      const site = this.world.monitors[it.rack ?? -1];
+      if (!site) return;
+      const colour = site.state === "up" ? "#62d39a" : "#ff493e";
       w.translate(d.px!, d.py!);
       for (let row = 0; row < 5; row++) {
         for (let led = 0; led < 3; led++) {
           if ((Math.floor(this.anim * 3 + row * 1.7 + led * 2.3) * 7919 + row * 31 + led) % 5 < 3) {
-            faceY(w, 0.8, 0.18 + led * 0.15, 0.26 + led * 0.15, 5 + row * 7, 6.5 + row * 7, led === 1 ? "#ffd35a" : "#62d39a");
+            faceY(w, 0.8, 0.18 + led * 0.15, 0.26 + led * 0.15, 5 + row * 7, 6.5 + row * 7, colour);
           }
         }
       }
@@ -694,6 +697,13 @@ export class Renderer {
     const w = this.sc;
     if (!reduced && (this.sparkTimer -= dt) < 0) {
       this.sparkTimer = 0.16;
+      for (const site of this.world.monitors) {
+        if (site.state === "up") continue;
+        const rack = this.items.find(d => d.item?.rack === site.slot);
+        if (!rack?.item) continue;
+        const [x,y] = iso(rack.item.x + 0.4, rack.item.y + 0.8, 40);
+        if (visible(x,y,24)) this.particles.push({ kind: "smoke", x, y, vx: Math.random()*6-3, vy: -12, t: 1.5, size: 2, colour: "#827a88" });
+      }
       for (const p of this.world.people.values()) {
         if (!p.seat) continue;
         const [x, y] = iso(p.seat[0] + 1.2, p.seat[1], 30);

@@ -60,6 +60,7 @@ export interface Reception {
 }
 
 export interface LayoutOptions {
+  savedSites?: number;
   season?: Season | null;
   /** Leave room for a reception desk (when there's a manager). */
   reception?: boolean;
@@ -123,8 +124,9 @@ const STUDY_H = 4.6;
 /** Its door, in the shared wall (y from, to). */
 const STUDY_DOOR: [number, number] = [STUDY_H - 1.8, STUDY_H - 0.4];
 /** The server room, behind the back wall at its right end, and its door (x from, to, from its left wall). */
-export const SERVER_H = 4; // whole tiles, so the plan stays whole: the router works in half tiles
-const SERVER_W = 4.4;
+export const SERVER_H = 6;
+const rackColumns = (options: LayoutOptions) => Math.max(5, Math.ceil((options.savedSites ?? 0) / 2));
+const serverWidth = (options: LayoutOptions) => 2 + rackColumns(options) * 2;
 const SERVER_DOOR: [number, number] = [0.4, 1.8];
 /** Room around the pods: a walkway by the left wall, where agents queue for your door, and the back corridor. */
 const MARGIN_X = 3;
@@ -169,7 +171,7 @@ interface Plan {
 /** The back wall's essentials must fit, whatever else does. */
 function minWidth(options: LayoutOptions): number {
   const corner = options.season === "christmas" || options.season === "halloween" ? 1.3 : 0;
-  return Math.ceil(0.4 + corner + 1.9 + 2.5 + 3.5 + 0.4 + (options.reception ? 3.0 : 0) + 2.6 + 0.3 + SERVER_W);
+  return Math.ceil(0.4 + corner + 1.9 + 2.5 + 3.5 + 0.4 + (options.reception ? 3.0 : 0) + 2.6 + 0.3 + serverWidth(options));
 }
 
 /**
@@ -351,21 +353,21 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
   for (const y of [0.35, 1.65, 2.95]) add("shelf", S0 + 0.08, SY + y, [S0 + 0.08, SY + y, S0 + 0.6, SY + y + 1.3]);
   add("plant", -0.55, SY + 0.55, [-0.85, SY + 0.25, -0.25, SY + 0.85]);
 
-  // The server room, behind the back wall past the lift (at negative y until
-  // everything's moved along): a row of racks along its back wall, a couple
-  // more on the right, and a door from the main room. Its walls facing you
-  // are cut away low, so you see all the racks.
-  const R0 = W - SERVER_W;
+  // The door opens onto a clear side aisle connecting both rows of racks.
+  const width = serverWidth(options);
+  const R0 = W - width;
   wall(R0, 0, R0 + SERVER_DOOR[0], 0, true);
   wall(R0 + SERVER_DOOR[1], 0, W, 0, true);
   wall(W, -SERVER_H, W, 0, true);
   add("serverdoor", R0 + SERVER_DOOR[0], 0);
-  const servers: ServerRoom = { key: "servers", name: "Server room", x: R0, y: -SERVER_H, w: SERVER_W, h: SERVER_H, spots: [] };
-  for (let x = R0 + 0.3; x + 0.75 < W - 0.1; x += 0.95) {
-    add("rack", x, -SERVER_H + 0.15, [x, -SERVER_H + 0.15, x + 0.75, -SERVER_H + 0.95]);
-    servers.spots.push([x + 0.4, -SERVER_H + 1.6]);
+  const servers: ServerRoom = { key: "servers", name: "Server room", x: R0, y: -SERVER_H, w: width, h: SERVER_H, spots: [] };
+  for (const y of [-SERVER_H + 0.5, -2.5]) {
+    for (let col = 0; col < rackColumns(options); col++) {
+      const x = R0 + 2 + col * 2;
+      add("rack", x, y, [x, y, x + 0.75, y + 0.8], { rack: servers.spots.length });
+      servers.spots.push([x + 0.4, y + 1.45]);
+    }
   }
-  for (const x of [W - 1.0, W - 1.95]) add("rack", x, -1.6, [x, -1.6, x + 0.75, -0.8]);
 
   // Seasonal dressing in the back corner: a Christmas tree, or a heap of pumpkins.
   const corner = season === "christmas" || season === "halloween";
@@ -406,7 +408,7 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
     cursor += backWall[k][0];
   }
   // The way in, at the far end, just before the server room.
-  let end = W - SERVER_W - 0.3 - backWall.lift[0];
+  let end = R0 - 0.3 - backWall.lift[0];
   backWall.lift[1](end);
   if (options.reception) {
     end -= backWall.reception[0];
@@ -467,7 +469,7 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
   const areas: AreaView[] = [
     { kind: "hall", x: 0, y: 0, w: W, h: D },
     { kind: "study", x: S0, y: SY, w: STUDY_W, h: STUDY_H },
-    { kind: "server", x: R0, y: -SERVER_H, w: SERVER_W, h: SERVER_H },
+    { kind: "server", x: R0, y: -SERVER_H, w: width, h: SERVER_H },
     ...rooms.map(({ x, y, w, h }): AreaView => ({ kind: "meeting", x, y, w, h })),
   ];
   const walls: Array<[number, number, number, number]> = [
