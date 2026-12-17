@@ -45,7 +45,7 @@ export class Hub {
     this.store = store;
     this.office = office;
     this.log = log;
-    this.office.keepDesks(this.knownAgents(store.config));
+    this.office.keepDesks(this.knownAgents(store.config), store.config.agents);
     this.staffOps();
   }
 
@@ -296,7 +296,7 @@ export class Hub {
         }
       }
     }
-    this.office.keepDesks(this.knownAgents(config));
+    this.office.keepDesks(this.knownAgents(config), config.agents);
     this.staffOps();
   }
 }

@@ -226,6 +226,22 @@ export class Panel {
       return;
     }
     const p = this.renderer.selected ? w.people.get(this.renderer.selected) : undefined;
+    if (!p && this.renderer.selected) {
+      const owner = w.layout?.items.find(it => it.agent === this.renderer.selected)?.deskOwner;
+      if (owner) {
+        const key = JSON.stringify(["desk", this.renderer.selected, owner]);
+        card.hidden = false;
+        if (this.cardKey === key) return;
+        this.cardKey = key;
+        const close = el("button", "x", "×");
+        close.setAttribute("aria-label", "Close");
+        close.onclick = () => this.renderer.select(null);
+        card.replaceChildren(close, el("h2", "", owner.name),
+          el("p", "role", [owner.role, owner.source].filter(Boolean).join(" · ")),
+          el("p", "", "Out of office"));
+        return;
+      }
+    }
     card.hidden = !p;
     if (!p) {
       this.cardKey = "";

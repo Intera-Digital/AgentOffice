@@ -727,12 +727,14 @@ agents:
 // ─── Desks ───────────────────────────────────────────────────────────────────
 
 test("agents keep their desks while their connector is off, and sit back down when it returns", () => {
-  const { hub, office } = setup();
+  const { hub, office, store } = setup();
   const hello = (agent: string) => ({ type: "agent.hello" as const, agent, team: "T" });
   hub.ingest({ source: "dm", events: [hello("a"), hello("b"), hello("c")] }, 1000);
   const deskOf = (id: string) => office.init().layout.items.find((it) => it.k === "desk" && it.agent === id);
   const before = ["dm:a", "dm:b", "dm:c"].map(deskOf);
   assert.ok(before.every(Boolean));
+  const a = find(office, "dm:a")!;
+  assert.deepEqual(before[0]?.deskOwner, { name: a.name, role: a.role, source: "dm" });
 
   // The connector shuts down (saying bye), and another just goes quiet.
   hub.ingest({ source: "dm", events: [{ type: "agent.bye", agent: "a" }, { type: "agent.bye", agent: "b" }] }, 1001);
@@ -745,6 +747,7 @@ test("agents keep their desks while their connector is off, and sit back down wh
   hub.ingest({ source: "x", events: [{ type: "agent.hello", agent: "n", team: "T" }] }, 2200);
   assert.ok(!before.some((d) => d!.x === deskOf("x:n")!.x && d!.y === deskOf("x:n")!.y), "the newcomer gets a new desk");
   const again = new Office({ name: "O", timezone: "UTC", speed: 2, pet: "none", saved: office.save() });
+  new Hub(store, again, quiet);
   assert.deepEqual(["dm:a", "dm:b", "dm:c"].map((id) => again.init().layout.items.find((it) => it.k === "desk" && it.agent === id)), before);
 
   // Back again: same desks.

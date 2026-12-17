@@ -330,6 +330,8 @@ export interface LayoutItem {
   y: number;
   /** For desks: who sits there. */
   agent?: string | null;
+  /** Identity for a reserved desk while its agent is away. */
+  deskOwner?: { name: string; role: string; source: string };
   /**
    * For meeting chairs: which way the sitter faces (0 = +x, 2 = −x).
    * For glass panels: 0 runs along x, 1 runs along y.

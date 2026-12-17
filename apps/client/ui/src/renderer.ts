@@ -280,7 +280,18 @@ export class Renderer {
           dy > Math.min(12 - dx / 2, 12.8 + dx / 2)) continue;
       if (!nearest || rack.py! > nearest.py!) nearest = rack;
     }
-    return nearest?.item?.rack ?? null;
+    if (nearest) return nearest.item!.rack!;
+    for (const desk of this.items) {
+      const it = desk.item;
+      if (it?.k !== "desk" || it.chair || !it.agent || !it.deskOwner || this.world.people.has(it.agent)) continue;
+      const dx = wx - desk.px!;
+      const dy = wy - desk.py!;
+      // Project the 0.95 × 1.8 tile desk from the floor to its 14px top.
+      if (dx < -28.8 || dx > 15.2 || dy < Math.abs(dx) / 2 - 14 ||
+          dy > Math.min(15.2 - dx / 2, 28.8 + dx / 2)) continue;
+      if (!nearest || desk.py! > nearest.py!) nearest = desk;
+    }
+    return nearest?.item?.agent ?? null;
   }
 
   // ─── Effects ───────────────────────────────────────────────────────────────

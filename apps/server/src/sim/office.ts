@@ -658,7 +658,7 @@ export class Office {
   }
 
   /** Free the desks kept for anyone not on this list (deleted from office.yaml, or hidden). */
-  keepDesks(known: Set<string>): void {
+  keepDesks(known: Set<string>, profiles: Record<string, { name: string; role?: string; source: string }>): void {
     let freed = false;
     for (const pod of Object.values(this.pods)) {
       pod.slots = pod.slots.map((s) => {
@@ -668,6 +668,16 @@ export class Office {
       });
     }
     if (freed) this.rebuild();
+    for (const item of this.layout.items) {
+      if (item.k !== "desk" || !item.agent) continue;
+      const profile = profiles[item.agent];
+      if (!profile) continue;
+      const owner = { name: profile.name, role: profile.role ?? "", source: profile.source };
+      if (JSON.stringify(item.deskOwner) !== JSON.stringify(owner)) {
+        item.deskOwner = owner;
+        this.layoutChanged = true;
+      }
+    }
   }
 
   /** Regroup desks by team, rebuild the floor plan if it changed, and reseat people. */
@@ -715,6 +725,14 @@ export class Office {
     const changed = shape !== this.shape;
     if (changed) this.layoutChanged = true;
     this.shape = shape;
+    const previous = new Map(this.layout?.items.map(item => [item.agent, item.deskOwner]));
+    for (const item of layout.items) {
+      if (item.k !== "desk" || !item.agent) continue;
+      const p = this.people.get(item.agent);
+      const owner = p ? { name: p.name, role: p.role, source: p.source } : previous.get(item.agent);
+      if (owner) item.deskOwner = owner;
+      if (p && JSON.stringify(owner) !== JSON.stringify(previous.get(item.agent))) this.layoutChanged = true;
+    }
     this.layout = layout;
     this.route = makeRouter(layout);
     if (changed) {
