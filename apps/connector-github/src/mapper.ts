@@ -198,24 +198,22 @@ export class ActionsMapper {
     };
   }
 
-  /** A person's name for an agent: picked from its id, and nobody else's in the office. */
+  /** Pick a random available first name, using numbered names once the pool fills. */
   nameFor(agent: string): string {
     const had = this.names.get(agent);
     if (had) return had;
-    let h = 0;
-    for (const ch of agent) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const taken = new Set(this.names.values());
-    let name = "";
-    for (let i = 0; i < NAMES.length * 4 && !name; i++) {
-      const pick = NAMES[(h + i) % NAMES.length] + (i >= NAMES.length ? ` ${Math.floor(i / NAMES.length) + 1}` : "");
-      if (!taken.has(pick)) name = pick;
+    for (let group = 1; ; group++) {
+      const available = NAMES.map(n => group === 1 ? n : `${n} ${group}`).filter(n => !taken.has(n));
+      if (!available.length) continue;
+      const name = available[Math.floor(Math.random() * available.length)];
+      this.names.set(agent, name);
+      return name;
     }
-    this.names.set(agent, name || agent);
-    return this.names.get(agent)!;
   }
 
   private hello(out: ConnectorEvent[], e: HelloEvent): void {
-    e = { ...e, name: this.nameFor(e.agent) };
+    e = { ...e, name: this.nameFor(e.agent), uniqueName: true };
     const key = JSON.stringify(e);
     if (this.hellos.get(e.agent) === key) return;
     this.hellos.set(e.agent, key);

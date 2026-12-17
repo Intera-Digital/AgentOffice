@@ -129,13 +129,32 @@ export class GitHubClient {
     return this.get<Job>(`/repos/${repo}/actions/jobs/${jobId}`);
   }
 
+  private async pages<T>(load: (page: number) => Promise<T[]>): Promise<T[]> {
+    const all: T[] = [];
+    for (let page = 1; ; page++) {
+      const items = await load(page);
+      all.push(...items);
+      if (items.length < 100) return all;
+    }
+  }
+
+  async discover(): Promise<{ orgs: string[]; repos: Repo[] }> {
+    const memberships = await this.pages(page => this.get<Array<{ login: string }>>("/user/orgs", { per_page: 100, page }));
+    const repos = await this.pages(page => this.get<Array<Repo & { owner: { login: string; type: string } }>>("/user/repos", { per_page: 100, page }));
+    const orgs = new Set(memberships.map(o => o.login));
+    for (const repo of repos) if (repo.owner.type === "Organization") orgs.add(repo.owner.login);
+    return { orgs: [...orgs], repos: repos.filter(r => !r.archived) };
+  }
+
   /** Self-hosted runners; null when the token may not see them (it needs admin rights). */
   async runners(scope: { repo: string } | { org: string }): Promise<Runner[] | null> {
     const path = "repo" in scope ? `/repos/${scope.repo}/actions/runners` : `/orgs/${scope.org}/actions/runners`;
     try {
-      return (await this.get<{ runners: Runner[] }>(path, { per_page: 100 })).runners;
+      return await this.pages(async page => (await this.get<{ runners: Runner[] }>(path, { per_page: 100, page })).runners);
     } catch (err) {
-      if (err instanceof GitHubError && (err.status === 403 || err.status === 404)) return null;
+      if (!this.limitedUntil || Date.now() >= this.limitedUntil) {
+        if (err instanceof GitHubError && (err.status === 403 || err.status === 404)) return null;
+      }
       throw err;
     }
   }

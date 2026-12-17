@@ -108,6 +108,8 @@ export interface HelloEvent {
   type: "agent.hello";
   agent: string;
   name?: string;
+  /** On first registration, disambiguate the suggested name against the roster. */
+  uniqueName?: boolean;
   role?: string;
   /**
    * What kind of worker this is (coder, writer, analyst, tester, designer,

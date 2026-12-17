@@ -7,7 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { APP_VERSION, OfficeConnector, PROTOCOL_VERSION } from "@agent-office/connector-sdk";
-import { GitHubClient, type Runner } from "./github.ts";
+import { GitHubClient, GitHubError, type Runner } from "./github.ts";
 import { ActionsMapper, type RepoJob, type Snapshot } from "./mapper.ts";
 
 const USAGE = `agent-office-github ${APP_VERSION} (protocol ${PROTOCOL_VERSION})
@@ -16,6 +16,8 @@ Shows GitHub Actions runners in an Agent Office: when a runner picks up a
 job, its agent gets to work on it.
 
 Usage: agent-office-github [options]
+
+  With no --repo or --org, discover runners in accessible repositories and organisations.
 
   -r, --repo <owner/name>  watch this repository; repeatable
   -o, --org <org>          watch the organisation's repositories with recent pushes,
@@ -60,8 +62,8 @@ if (args.version) {
 const repos = (args.repo ?? []).map((r) => r.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/+$/, ""));
 const orgs = args.org ?? [];
 const bad = repos.filter((r) => !/^[\w.-]+\/[\w.-]+$/.test(r));
-if (bad.length || (!repos.length && !orgs.length)) {
-  console.error(bad.length ? `Not a repository (want owner/name): ${bad.join(", ")}` : "Name at least one --repo or --org.\n\n" + USAGE);
+if (bad.length) {
+  console.error(`Not a repository (want owner/name): ${bad.join(", ")}`);
   process.exit(2);
 }
 
@@ -77,6 +79,11 @@ function githubToken(): string | undefined {
 
 const log = (msg: string) => console.log(`${new Date().toISOString().slice(11, 19)}  ${msg}`);
 const token = githubToken();
+const automatic = !repos.length && !orgs.length;
+if (automatic && !token) {
+  console.error("Runner discovery needs GitHub credentials. Sign in with gh auth login or set GITHUB_TOKEN.");
+  process.exit(2);
+}
 const github = new GitHubClient(token, args.api);
 const mapper = new ActionsMapper({ linger: Math.max(0, Number(args.linger) || 0) });
 const interval = Math.max(2, Number(args.interval) || 10) * 1000;
@@ -99,6 +106,21 @@ let polls = 0;
 let orgRepos: string[] = [];
 let orgReposAt = 0;
 const noRunners = new Set<string>();
+let inventory: { repos: string[]; orgs: string[]; jobs: string[] } | undefined;
+
+async function discoverInventory() {
+  const account = await github.discover();
+  const withRunners: string[] = [];
+  let skipped = 0;
+  // Quiet repositories can have idle self-hosted runners.
+  for (const repo of account.repos) {
+    const list = await github.runners({ repo: repo.full_name });
+    if (list === null) skipped++;
+    if (list?.length) withRunners.push(repo.full_name);
+  }
+  log(`Discovery: checked ${account.repos.length} repositories and found ${account.orgs.length} organisations; runner listings inaccessible for ${skipped} repositories`);
+  return { repos: withRunners, orgs: account.orgs, jobs: account.repos.map(r => r.full_name) };
+}
 
 function problem(msg: string) {
   if (msg !== lastProblem) log(`⚠ ${msg}`);
@@ -107,6 +129,10 @@ function problem(msg: string) {
 
 /** The repositories to watch: those named, and each organisation's pushed to in the last day. */
 async function watched(): Promise<string[]> {
+  if (automatic) {
+    inventory ??= await discoverInventory();
+    return inventory.jobs;
+  }
   if (orgs.length && Date.now() - orgReposAt > 600_000) {
     const day = Date.now() - 86_400_000;
     const lists = await Promise.all(orgs.map((o) => github.orgRepos(o)));
@@ -119,12 +145,19 @@ async function watched(): Promise<string[]> {
 async function snapshot(): Promise<Snapshot> {
   const all = await watched();
   const jobs: RepoJob[] = [];
-  await Promise.all(all.map(async (repo) => {
-    const runs = await github.inProgressRuns(repo);
+  async function readJobs(repo: string) {
+    let runs;
+    try {
+      runs = await github.inProgressRuns(repo);
+    } catch (err) {
+      if (automatic && err instanceof GitHubError && [403, 404].includes(err.status) && github.limitedUntil <= Date.now()) return;
+      throw err;
+    }
     for (const run of runs) {
       for (const job of await github.jobs(repo, run.id)) jobs.push({ ...job, repo });
     }
-  }));
+  }
+  for (let i = 0; i < all.length; i += 6) await Promise.all(all.slice(i, i + 6).map(readJobs));
   // Jobs we were watching that dropped out (their run finished): how did they end?
   const seen = new Set(jobs.map((j) => j.id));
   await Promise.all(mapper.tracked().filter((t) => !seen.has(t.id)).map(async (t) => {
@@ -135,7 +168,7 @@ async function snapshot(): Promise<Snapshot> {
     }
   }));
   // Self-hosted runners, where the token may list them.
-  const scopes = [...orgs.map((org) => ({ org })), ...repos.map((repo) => ({ repo }))];
+  const scopes = [...(inventory?.orgs ?? orgs).map((org) => ({ org })), ...(inventory?.repos ?? repos).map((repo) => ({ repo }))];
   const runners = new Map<number, Runner>();
   await Promise.all(scopes.map(async (scope) => {
     const name = "org" in scope ? scope.org : scope.repo;
@@ -177,7 +210,7 @@ async function poll(): Promise<void> {
   }
 }
 
-log(`agent-office-github ${APP_VERSION}: ${[...repos, ...orgs.map((o) => `${o} (org)`)].join(", ")} → ${officeUrl} as "${args.source}"${token ? "" : " (no GitHub token: public repositories only, 60 calls an hour)"}`);
+log(`agent-office-github ${APP_VERSION}: ${automatic ? "discovering account runners" : [...repos, ...orgs.map((o) => `${o} (org)`)].join(", ")} → ${officeUrl} as "${args.source}"${token ? "" : " (no GitHub token: public repositories only, 60 calls an hour)"}`);
 if (!args.once) office.start();
 let timer: ReturnType<typeof setTimeout>;
 const loop = async () => {

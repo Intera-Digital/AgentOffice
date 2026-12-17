@@ -75,6 +75,16 @@ test("ten sites get distinct reachable racks and the eleventh cannot displace on
   assert.ok(office.heartbeat("9", "Site 9", false, 1002));
 });
 
+test("returning runners keep their first name and new runners avoid saved names", () => {
+  const { hub, office } = setup("agents:\n  github:runner-1: { name: Ada, source: github }\n");
+  hub.ingest({ source: "github", events: [
+    { type: "agent.hello", agent: "runner-1", name: "Pax", uniqueName: true },
+    { type: "agent.hello", agent: "runner-2", name: "Ada", uniqueName: true },
+  ] }, 1000);
+  assert.equal(find(office, "github:runner-1")?.name, "Ada");
+  assert.equal(find(office, "github:runner-2")?.name, "Ada 2");
+});
+
 test("generated looks are deterministic per agent key", () => {
   const a = generateAgent("dummy:ada", { source: "dummy" });
   const b = generateAgent("dummy:ada", { source: "dummy" });

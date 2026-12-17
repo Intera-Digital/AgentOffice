@@ -175,6 +175,11 @@ export class Hub {
         personas: this.config.personas,
       });
       if (typeof hello?.reportsTo === "string") cfg.reportsTo = agentKey(source, hello.reportsTo);
+      if (hello?.uniqueName === true) {
+        const taken = new Set([...Object.values(this.config.agents), ...this.temporary.values()].map(a => a.name));
+        const base = cfg.name.replace(/ \d+$/, "");
+        for (let suffix = 2; taken.has(cfg.name); suffix++) cfg.name = `${base} ${suffix}`;
+      }
       if (hello?.temporary === true) {
         // One-off: kept in memory only, and gone for good when it leaves.
         this.temporary.set(key, cfg);

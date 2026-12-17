@@ -82,11 +82,11 @@ Use a machine that can reach both GitHub and the office server. Set `AGENT_OFFIC
 ```bash
 export AGENT_OFFICE_URL=http://192.168.1.50:4300
 export AGENT_OFFICE_TOKEN='YOUR-CONNECTOR-TOKEN'
-npm run github -- --repo OWNER/REPO --once
-npm run github -- --repo OWNER/REPO
+npm run github -- --once
+npm run github
 ```
 
-Replace `OWNER/REPO` with your repository. The first command previews a poll. Leave the second running to send updates. When a runner picks up a workflow job, its agent should appear in the office. See [GitHub Actions](#github-actions) for multiple repositories, organisations and idle self-hosted runners.
+The first command previews discovery. Leave the second running to send updates. On startup the connector checks visible organisations and accessible, non-archived repositories, including quiet personal repos. It combines runners by GitHub ID and watches the discovered repos for jobs. Restart to discover new repositories or newly populated runner scopes. For idle runners, the GitHub credential needs runner-list access (organisation Self-hosted runners: read or repository Administration: read). Use `--org` or `--repo` to limit monitoring to explicit scopes. See [GitHub Actions](#github-actions).
 
 ### 4. Paperclip connector
 
