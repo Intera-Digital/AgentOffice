@@ -1,0 +1,23 @@
+{
+  "name": "@agent-office/client",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts",
+    "dev": "node --disable-warning=ExperimentalWarning --watch-path=src src/main.ts --no-open"
+  },
+  "dependencies": {
+    "@agent-office/protocol": "*",
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@fontsource/atkinson-hyperlegible": "^5.3.1",
+    "esbuild": "^0.28.2"
+  },
+  "bin": {
+    "agent-office-client": "./src/main.ts"
+  }
+}

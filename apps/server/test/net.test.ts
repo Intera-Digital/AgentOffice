@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import WebSocket from "ws";
+import { PROTOCOL_VERSION } from "@agent-office/protocol";
+import { endpoints } from "../../client/src/server-url.ts";
+import { ConfigStore } from "../src/config/store.ts";
+import { Hub } from "../src/hub.ts";
+import { createHttpServer, Guard, type HttpServer } from "../src/net/http.ts";
+import { Office } from "../src/sim/office.ts";
+
+const quiet = { info() {}, warn() {}, error() {} };
+let http: HttpServer;
+let base: string;
+
+before(async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-office-net-"));
+  writeFileSync(join(dir, "office.yaml"), "clients:\n  password: open sesame\nconnectors:\n  tokens: [send]\n");
+  const store = new ConfigStore(join(dir, "office.yaml"));
+  store.load();
+  const office = new Office({ name: "Net", timezone: "UTC", speed: 2, pet: "none" });
+  http = createHttpServer({ hub: new Hub(store, office, quiet), office, log: quiet, now: () => Date.now() / 1000 });
+  await new Promise<void>((ok) => http.server.listen(0, "127.0.0.1", ok));
+  base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;
+});
+after(() => http.server.close());
+
+const post = (body: unknown, token?: string) =>
+  fetch(`${base}/api/v1/events`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+
+const wsOutcome = (token?: string) =>
+  new Promise<string>((ok) => {
+    const ws = new WebSocket(`${base.replace("http", "ws")}/ws`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+    ws.on("message", (d) => {
+      ok(JSON.parse(String(d)).t);
+      ws.close();
+    });
+    ws.on("unexpected-response", (_req, res) => {
+      ok(String(res.statusCode));
+      ws.terminate();
+    });
+    ws.on("error", () => {});
+  });
+
+test("info is public and reports the protocol", async () => {
+  const info = await (await fetch(`${base}/api/v1/info`)).json();
+  assert.equal(info.protocol, PROTOCOL_VERSION);
+  assert.equal(info.app, "agent-office-server");
+  assert.equal(info.passwordRequired, true);
+});
+
+test("connectors need the connector token", async () => {
+  assert.equal((await post({ source: "s", events: [] })).status, 401);
+  assert.equal((await post({ source: "s", events: [] }, "open sesame")).status, 401);
+  assert.equal((await post({ source: "s", events: [] }, "send")).status, 200);
+});
+
+const login = (password: string) =>
+  fetch(`${base}/api/v1/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
+
+test("clients need the password from office.yaml", async () => {
+  assert.equal(await wsOutcome(), "401");
+  assert.equal(await wsOutcome("open sesame"), "init");
+  assert.equal((await fetch(`${base}/api/v1/agents`)).status, 401);
+  assert.equal((await login("open sesame")).status, 200);
+  const wrong = await login("guess");
+  assert.equal(wrong.status, 401);
+  assert.equal((await wrong.json()).error, "Wrong password");
+});
+
+test("wrong passwords lock an address out for a while", () => {
+  const req = { socket: { remoteAddress: "10.0.0.9" } } as never;
+  const guard = new Guard(() => "pw", { info() {}, warn() {}, error() {} });
+  for (let i = 0; i < Guard.MAX_TRIES; i++) assert.equal(guard.check(req, "nope", 1000), "wrong");
+  assert.equal(guard.check(req, "pw", 2000), "locked", "even the right password waits out the lock");
+  assert.equal(guard.check({ socket: { remoteAddress: "10.0.0.10" } } as never, "pw", 2000), "ok", "other addresses are unaffected");
+  assert.equal(guard.check(req, "pw", 2000 + Guard.WINDOW), "ok");
+  assert.equal(guard.check(req, "", 2000 + Guard.WINDOW), "missing");
+});
+
+test("connectors on another protocol version are refused clearly", async () => {
+  const res = await post({ protocol: PROTOCOL_VERSION + 1, source: "s", events: [] }, "send");
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).errors[0], /protocol/);
+});
+
+test("the client understands the usual ways of writing a server address", () => {
+  const e = endpoints("office.lan");
+  assert.equal(e.base, "http://office.lan:4300");
+  assert.equal(e.ws, "ws://office.lan:4300/ws");
+  assert.equal(e.login, "http://office.lan:4300/api/v1/login");
+  assert.equal(endpoints("10.0.0.5:4310").ws, "ws://10.0.0.5:4310/ws");
+  assert.equal(endpoints("https://office.example.com").ws, "wss://office.example.com/ws");
+  assert.equal(endpoints("https://example.com/office/").info, "https://example.com/office/api/v1/info");
+});

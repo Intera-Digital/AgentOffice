@@ -1,0 +1,15 @@
+{
+  "name": "@agent-office/connector-claude-code",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "agent-office-claude": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts"
+  },
+  "dependencies": {
+    "@agent-office/connector-sdk": "*"
+  }
+}

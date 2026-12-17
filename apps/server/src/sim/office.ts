@@ -1,0 +1,1462 @@
+/**
+ * The live office: who is here, where they sit, where they are walking and
+ * what they are doing. Connector events change agents' status; idle agents
+ * wander according to their personality. Every change is collected and
+ * flushed to listeners as a patch.
+ */
+import type {
+  AgentState,
+  AskRef,
+  Board,
+  CatView,
+  FeedItem,
+  FeedType,
+  Icon,
+  InitMessage,
+  Look,
+  PatchMessage,
+  PersonStatus,
+  PersonView,
+  Point,
+  Pose,
+  Season,
+  StatusEvent,
+  TaskRef,
+  Totals,
+} from "@agent-office/protocol";
+import { levelFor, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
+import type { Activity } from "../appearance/personality.ts";
+import type { Persona } from "../appearance/personas.ts";
+import { buildLayout, layoutView, OWNER_ID, POD_SIZE, roomsFor, type Desk, type Layout, type Place, type PodInput, type Room } from "./layout.ts";
+import { seasonFor } from "./season.ts";
+import { makeRouter, type Router } from "./router.ts";
+
+const FOREVER = Infinity;
+const FEED_LIMIT = 300;
+const MAX_TASKS = 200;
+
+
+const clip = (value: unknown, max: number): string => {
+  const s = String(value ?? "").replace(/\s+/g, " ").trim();
+  return s.length > max ? s.slice(0, max - 1).trimEnd() + "…" : s;
+};
+
+/** Everything the office needs to know to dress and seat an agent. */
+export interface Profile {
+  name: string;
+  source: string;
+  role: string;
+  team: string;
+  lead: boolean;
+  boss: string | null;
+  look: Look;
+  traits: string[];
+  likes: Record<Activity, number>;
+  /** Personality lines, which join the persona's chat. */
+  lines: string[];
+  url: string | null;
+  /** What kind of worker: sets what they say and their emotes. */
+  persona: Persona;
+}
+
+/** Long-lived record kept between visits and restarts. */
+export interface Record_ {
+  xp: number;
+  done: number;
+  ok: number;
+  bad: number;
+  ties: Record<string, number>;
+  since: number;
+}
+
+export interface SavedState {
+  version: 1;
+  records: Record<string, Record_>;
+  pods: Record<string, { order: number; slots: Array<string | null> }>;
+  feed: FeedItem[];
+  totals: Totals;
+}
+
+type Step =
+  | { go: Point; raw?: boolean; mug?: boolean; carry?: boolean; rush?: boolean }
+  | {
+      wait: number; pose?: Pose; dir?: number; icon?: Icon; talk?: boolean;
+      /** Say exactly this (instead of a random line). */
+      say?: string;
+      carry?: boolean;
+      /** The newcomer's check-in at reception: done once this starts. */
+      checkIn?: boolean;
+      /** Hand what they're carrying to this person, who holds it for a moment. */
+      give?: string;
+    }
+  | { end: true };
+
+export type PetKind = "cat" | "dog" | "both" | "none";
+
+/** How long newcomers stop at reception, in seconds. */
+const CHECK_IN = 2;
+/** How much faster someone walks when they rush back to work. */
+const RUSH = 2.2;
+
+interface Person extends Profile, Record_ {
+  id: string;
+  /** Agents come from connectors; the manager and visitors are the office's own. */
+  kind: "agent" | "manager" | "visitor" | "owner";
+  /** Walking speed multiplier for the current walk. */
+  pace: number;
+  carry: boolean;
+  /** Just arrived: stop at reception before anything else. */
+  checkIn: boolean;
+  /** Until when walks are a rush (a task started while they were away from their desk). */
+  rushUntil: number;
+  /** When they next emote or mutter something while working. */
+  nextEmote: number;
+  /** When they put down something they were handed. */
+  dropAt: number;
+  // Where they are and what they are doing with their body.
+  x: number | null;
+  y: number | null;
+  path: Point[] | null;
+  t0: number;
+  dir: number;
+  pose: Pose;
+  icon: Icon | null;
+  mug: boolean;
+  q: Step[];
+  until: number;
+  spot: Point | null;
+  desk: Desk | null;
+  // What the connector says.
+  st: PersonStatus;
+  act: string;
+  task: TaskRef | null;
+  tool: string | null;
+  ask: AskRef | null;
+  error: string | null;
+  spent: number;
+  budget: number;
+  activity: string | null;
+  // Speech and flourishes.
+  say: string | null;
+  sayT: number;
+  spoke: number;
+  flash: { icon: Icon; until: number } | null;
+  recentlyDone: Set<string>;
+  /** Seconds worked towards the next minute's XP. */
+  workSec: number;
+  /** Who the connector says they're working with. */
+  with: string[];
+  /** The meeting room they're in, and where in it. */
+  meeting: string | null;
+  place: Place | null;
+}
+
+/** A meeting: who's in it, and where. */
+interface Meeting {
+  room: Room;
+  members: string[];
+}
+
+/** How long a hand-off meeting lasts, in seconds. */
+const HANDOFF_MEETING = 25;
+
+interface Cat {
+  id: string;
+  kind: "cat" | "dog";
+  x: number;
+  y: number;
+  path: Point[] | null;
+  t0: number;
+  dir: number;
+  nap: boolean;
+  until: number;
+}
+
+interface TaskInfo {
+  title: string;
+  column: 0 | 1 | 2;
+  agent: string | null;
+}
+
+export interface OfficeOptions {
+  name: string;
+  timezone: string;
+  speed: number;
+  /** Default: cat. */
+  pet?: PetKind;
+  /** Average minutes between visitors; 0 (the default) for none. */
+  visitors?: number;
+  /** Follow the calendar (true), never (false, the default) or force a season. */
+  seasonal?: boolean | Season;
+  /** Who runs reception, if anyone. */
+  manager?: Profile | null;
+  /** You, at your desk in the corner office. */
+  owner?: Profile | null;
+  saved?: SavedState | null;
+  random?: () => number;
+}
+
+export interface OfficeSettings {
+  name: string;
+  timezone: string;
+  speed: number;
+  pet: PetKind;
+  visitors: number;
+  seasonal: boolean | Season;
+  manager: Profile | null;
+  owner: Profile | null;
+}
+
+const MANAGER_ID = "office:manager";
+
+const GUESTS = [
+  "Hi! I’m here to see {name}.", "Morning! Meeting with {name}?", "I’ve got an interview with {name}.",
+  "Is {name} in? I’ll wait.", "Delivering the quarterly numbers for {name}.",
+];
+const GREETINGS = ["Welcome! Sign in here.", "Lovely, I’ll let them know.", "Take a seat, they won’t be long.", "Morning! Coffee’s that way."];
+const CHECK_INS = ["Morning, {name}!", "Desk’s that way, {name}.", "Welcome, {name}.", "Badge, {name}? Lovely.", "Hi {name}! Grab a coffee."];
+const FOR_YOU = ["Parcel for you!", "This just came for you.", "Special delivery!", "One for you, boss."];
+const COURIER = ["Parcel for the office!", "Sign here, please.", "Delivery!"];
+
+export class Office {
+  name: string;
+  timezone: string;
+  speed: number;
+  pet: PetKind;
+  visitors: number;
+  seasonal: boolean | Season;
+  now = Date.now() / 1000;
+
+  private readonly random: () => number;
+  private readonly people = new Map<string, Person>();
+  private readonly records: Record<string, Record_>;
+  private pods: SavedState["pods"];
+  private feed: FeedItem[];
+  private feedId: number;
+  private totals: Totals;
+  private tasks = new Map<string, TaskInfo>();
+  private cats: Cat[] = [];
+  private layout!: Layout;
+  private route!: Router;
+  private shape = "";
+  private started = false;
+  private approvalLine = "";
+  private meetings = new Map<string, Meeting>();
+  /** The manager and visitors: people who aren't agents. */
+  private readonly extras = new Map<string, Person>();
+  private managerProfile: Profile | null;
+  private ownerProfile: Profile | null;
+  private nextVisit = 0;
+  private visitSeq = 0;
+  private season: Season | null = null;
+  private lastSeasonCheck = 0;
+  /** Short meetings after a hand-off: [from, to, until]. */
+  private handoffs: Array<[string, string, number]> = [];
+  private lastRegroup = 0;
+  /** When each group last met, so a meeting that pauses and resumes isn't announced twice. */
+  private announced = new Map<string, number>();
+
+  // Pending patch.
+  private dirty = new Set<Person | Cat>();
+  private gone: string[] = [];
+  private news: FeedItem[] = [];
+  private layoutChanged = false;
+  private boardChanged = false;
+  private companyChanged = false;
+  private listeners = new Set<(patch: PatchMessage) => void>();
+
+  constructor(options: OfficeOptions) {
+    this.name = options.name;
+    this.timezone = options.timezone;
+    this.speed = options.speed;
+    this.pet = options.pet ?? "cat";
+    this.visitors = options.visitors ?? 0;
+    this.seasonal = options.seasonal ?? false;
+    this.managerProfile = options.manager ?? null;
+    this.ownerProfile = options.owner ?? null;
+    this.random = options.random ?? Math.random;
+    this.season = this.seasonNow();
+    const saved = options.saved;
+    this.records = saved?.records ?? {};
+    this.pods = saved?.pods ?? {};
+    this.feed = saved?.feed ?? [];
+    this.feedId = this.feed[0]?.id ?? 0;
+    this.totals = saved?.totals ?? { runs: 0, failed: 0, done: 0 };
+    this.rebuild();
+    this.hireManager();
+    this.seatOwner();
+  }
+
+  // ─── Public API ────────────────────────────────────────────────────────────
+
+  has(id: string): boolean {
+    const p = this.people.get(id);
+    return !!p && p.st !== "leaving";
+  }
+
+  ids(): string[] {
+    return [...this.people.keys()];
+  }
+
+  setOffice(options: OfficeSettings): void {
+    if (options.name !== this.name) this.companyChanged = true;
+    this.name = options.name;
+    this.timezone = options.timezone;
+    this.speed = options.speed;
+    if (options.visitors !== this.visitors) this.nextVisit = 0;
+    this.visitors = options.visitors;
+    const reseason = options.seasonal !== this.seasonal;
+    this.seasonal = options.seasonal;
+    if (reseason) this.season = this.seasonNow();
+    if (options.pet !== this.pet || reseason) {
+      this.pet = options.pet;
+      this.rebuild();
+    }
+    if (JSON.stringify(options.manager) !== JSON.stringify(this.managerProfile)) {
+      this.managerProfile = options.manager;
+      this.hireManager();
+    }
+    if (JSON.stringify(options.owner) !== JSON.stringify(this.ownerProfile)) {
+      this.ownerProfile = options.owner;
+      this.seatOwner();
+    }
+  }
+
+  /** Bring a visitor in now, for demos and tests. A "parcel" is a delivery for you. */
+  visit(kind: "delivery" | "guest" | "parcel"): void {
+    this.spawnVisitor(kind);
+  }
+
+  /** Bring an agent into the office, or update how it looks and where it sits. */
+  admit(id: string, profile: Profile): void {
+    let p = this.people.get(id);
+    let reseat = false;
+    if (!p) {
+      const rec = this.records[id];
+      p = {
+        id,
+        ...profile,
+        xp: rec?.xp ?? 0,
+        done: rec?.done ?? 0,
+        ok: rec?.ok ?? 0,
+        bad: rec?.bad ?? 0,
+        ties: rec?.ties ?? {},
+        since: rec?.since ?? this.now,
+        x: null, y: null, path: null, t0: 0, dir: 0, pose: "stand", icon: null, mug: false,
+        q: [], until: 0, spot: null, desk: null,
+        st: "idle", act: "", task: null, tool: null, ask: null, error: null, spent: 0, budget: 0, activity: null,
+        say: null, sayT: 0, spoke: 0, flash: null, recentlyDone: new Set(), workSec: 0,
+        with: [], meeting: null, place: null,
+        // Newcomers check in at reception; a crowd arriving at once (a connector's
+        // whole roster) mostly doesn't, so three at a time do and the rest go straight in.
+        kind: "agent", pace: 1, carry: false, rushUntil: 0, nextEmote: 0, dropAt: 0,
+        checkIn: this.started && [...this.people.values()].filter((o) => o.checkIn).length < 3,
+      };
+      this.people.set(id, p);
+      if (this.started) this.post("hired", p, rec ? `${p.name} is back` : `${p.name} joined`);
+      reseat = true;
+    } else {
+      if (p.st === "leaving") {
+        p.st = "idle";
+        reseat = true;
+      }
+      if (p.team !== profile.team || p.lead !== profile.lead) reseat = true;
+      if (JSON.stringify([p.name, p.look, p.traits, p.role, p.url, p.boss]) !==
+          JSON.stringify([profile.name, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
+        this.dirty.add(p);
+      }
+      Object.assign(p, profile);
+    }
+    if (reseat) this.rebuild();
+  }
+
+  /**
+   * The agent leaves: walks to the lift and disappears. Their desk waits for
+   * them unless they've gone for good (`release`).
+   */
+  dismiss(id: string, release = false): void {
+    if (release) this.releaseDesk(id);
+    const p = this.people.get(id);
+    if (!p || p.st === "leaving") {
+      if (release) this.rebuild();
+      return;
+    }
+    p.st = "leaving";
+    p.desk = null;
+    this.post("left", p, `${p.name} left`);
+    this.rebuild();
+    this.regroup();
+    this.behave(p);
+  }
+
+  status(id: string, ev: Omit<StatusEvent, "type" | "agent">): void {
+    const p = this.people.get(id);
+    if (!p || p.st === "leaving") return;
+    const prev = p.st;
+    const prevTask = p.task;
+    const next: AgentState = ev.state;
+    const task = ev.task ? { id: String(ev.task.id), title: clip(ev.task.title, 90), ...(ev.task.url ? { url: ev.task.url } : {}) } : null;
+    const ask = next === "waiting" && ev.ask
+      ? { id: String(ev.ask.id), title: clip(ev.ask.title, 140), detail: clip(ev.ask.detail, 400), ...(ev.ask.url ? { url: ev.ask.url } : {}) }
+      : null;
+    const tool = next === "working" ? clip(ev.tool, 40) || null : null;
+    const error = next === "failed" ? clip(ev.error, 200) || "Something went wrong" : null;
+    if (JSON.stringify([p.task, p.tool, p.ask, p.error]) !== JSON.stringify([task, tool, ask, error])) this.dirty.add(p);
+    p.task = task;
+    p.tool = tool;
+    p.ask = ask;
+    p.error = error;
+    p.activity = ev.activity ? clip(ev.activity, 90) : null;
+    p.with = Array.isArray(ev.with) ? ev.with.filter((w) => typeof w === "string" && w !== id) : [];
+    if (typeof ev.spent === "number") p.spent = ev.spent;
+    if (typeof ev.budget === "number") p.budget = ev.budget;
+    if (task) this.trackTask(task, next === "working" || next === "blocked" || next === "waiting" ? 1 : null, id);
+
+    if (prev !== next) {
+      // Leaving "working" for idle closes a run, and for failed fails it. Waiting
+      // or blocked is a pause in the same run (it needs you), not the end of it.
+      if (prev === "working" && next !== "waiting" && next !== "blocked") {
+        if (next === "failed") {
+          p.bad++;
+          this.totals.runs++;
+          this.totals.failed++;
+        } else {
+          p.ok++;
+          this.totals.runs++;
+          this.gain(p, XP.run);
+          p.flash = { icon: "tick", until: this.now + 2.5 };
+          // task.done already announced it; don't say it twice.
+          if (!prevTask || !p.recentlyDone.has(prevTask.id)) {
+            this.post("finished", p, `${p.name} wrapped up ${prevTask ? `“${clip(prevTask.title, 60)}”` : "a run"}`);
+          }
+        }
+      } else if (next === "failed") {
+        p.bad++;
+      }
+      // Picked up work while away from their desk: "!" and hurry back.
+      if (prev === "idle" && next === "working" && p.desk && p.x != null && !p.checkIn) {
+        const [x, y] = this.where(p);
+        if (Math.hypot(x - p.desk.seat[0], y - p.desk.seat[1]) > 1.2) p.rushUntil = this.now + 15;
+      }
+      p.st = next;
+      const title = task ? `“${clip(task.title, 60)}”` : "";
+      const resumed = (prev === "waiting" || prev === "blocked") && (!task || task.id === prevTask?.id);
+      if (next === "working" && !resumed) this.post("started", p, `${p.name} started ${title || "a run"}`);
+      if (next === "waiting") this.post("waiting", p, `${p.name} is at your door`);
+      if (next === "failed") this.post("failed", p, `${p.name}’s run failed${title ? ` on ${title}` : ""}`);
+      if (next === "blocked") {
+        this.post("blocked", p, `${p.name} is stuck${title ? ` on ${title}` : ""}`);
+        if (p.boss && this.people.has(p.boss)) p.ties[p.boss] = (p.ties[p.boss] || 0) + 1;
+      }
+      this.behave(p);
+    } else {
+      const act = this.activityText(p);
+      if (act !== p.act) {
+        p.act = act;
+        this.dirty.add(p);
+      }
+    }
+    this.reshuffleApprovals();
+    this.regroup();
+  }
+
+  say(id: string, text: string): void {
+    const p = this.people.get(id);
+    if (!p || p.st === "leaving" || this.now - p.spoke < 4) return;
+    this.speak(p, clip(text, 90), 6);
+  }
+
+  taskDone(id: string, task: TaskRef): void {
+    const p = this.people.get(id);
+    this.totals.done++;
+    this.trackTask({ id: String(task.id), title: clip(task.title, 90) }, 2, id);
+    if (p) {
+      const again = p.recentlyDone.has(String(task.id));
+      p.done++;
+      p.recentlyDone.add(String(task.id));
+      if (p.recentlyDone.size > 20) p.recentlyDone.delete(p.recentlyDone.values().next().value!);
+      if (!again) this.gain(p, XP.task); // a connector repeating itself earns nothing
+      p.flash = { icon: "star", until: this.now + 3 };
+      if (!again && this.random() < 0.5 && this.now - p.spoke > 3) this.speak(p, this.line(p, "done"));
+      this.dirty.add(p);
+    }
+    this.post("done", p ?? null, `${p ? p.name + " finished" : "Finished"} “${clip(task.title, 60)}”`, true);
+  }
+
+  handoff(fromId: string, toId: string, task: TaskRef): void {
+    const from = this.people.get(fromId);
+    const to = this.people.get(toId);
+    this.trackTask({ id: String(task.id), title: clip(task.title, 90) }, 0, toId);
+    if (!from || !to) return;
+    // The hand-off is the announcement; don't also say "wrapped up" when they stop working on it.
+    from.recentlyDone.add(String(task.id));
+    if (from.recentlyDone.size > 20) from.recentlyDone.delete(from.recentlyDone.values().next().value!);
+    from.ties[to.id] = (from.ties[to.id] || 0) + 1;
+    this.gain(from, XP.handoff);
+    to.ties[from.id] = (to.ties[from.id] || 0) + 1;
+    this.post("handoff", from, `${from.name} handed “${clip(task.title, 50)}” to ${to.name}`);
+    // Talk it over in a meeting room, if there's one free; otherwise drop by their desk.
+    this.handoffs.push([from.id, to.id, this.now + HANDOFF_MEETING]);
+    this.regroup();
+    if (!from.meeting && from.st === "idle" && to.desk) {
+      this.queue(from, `Handing over to ${to.name}`, [{ go: to.desk.side }, { wait: 4, dir: 3, icon: "note" }]);
+    }
+  }
+
+  on(listener: (patch: PatchMessage) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  init(sources: InitMessage["sources"] = []): InitMessage {
+    return {
+      t: "init",
+      protocol: PROTOCOL_VERSION,
+      now: this.now,
+      speed: this.speed,
+      tz: this.timezone,
+      company: { name: this.name },
+      layout: layoutView(this.layout),
+      totals: this.totals,
+      people: [...this.people.values(), ...this.extras.values()].map((p) => this.view(p)),
+      cats: this.cats.map((c) => this.catView(c)),
+      feed: this.feed.slice(0, 80),
+      board: this.boardView(),
+      sources,
+    };
+  }
+
+  /** Advance time: finish walks, start the next thing, move cats, then flush. */
+  tick(now: number): void {
+    const dt = this.started ? Math.min(Math.max(0, now - this.now), 5) : 0; // cap: a stalled process shouldn't pay out
+    this.now = now;
+    this.started = true;
+    if (now - this.lastSeasonCheck > 60) {
+      this.lastSeasonCheck = now;
+      const season = this.seasonNow();
+      if (season !== this.season) {
+        this.season = season;
+        this.rebuild();
+      }
+    }
+    this.scheduleVisitors(now);
+    for (const p of [...this.people.values(), ...this.extras.values()]) {
+      // Time spent working earns XP by the minute.
+      if (p.st === "working") {
+        p.workSec += dt;
+        if (p.workSec >= 60) {
+          const minutes = Math.floor(p.workSec / 60);
+          p.workSec -= minutes * 60;
+          this.gain(p, minutes * XP.minute);
+        }
+      }
+      if (p.dropAt && now >= p.dropAt) {
+        p.dropAt = 0;
+        p.carry = false;
+        this.dirty.add(p);
+      }
+      // At work, now and then an emote pops up or they mutter something on brand.
+      if (p.st === "working" && p.kind === "agent" && !p.path && p.until > now) {
+        if (!p.nextEmote) p.nextEmote = now + 5 + this.random() * 25;
+        else if (now >= p.nextEmote) {
+          p.nextEmote = now + 20 + this.random() * 40;
+          if (this.random() < 0.55 || now - p.spoke < 10) {
+            p.flash = { icon: this.pick(p.persona.emotes), until: now + 3.5 };
+            this.dirty.add(p);
+          } else this.speak(p, this.line(p, "work"));
+        }
+      }
+      if (p.say && p.sayT < now) {
+        p.say = null;
+        this.dirty.add(p);
+      }
+      if (p.flash && p.flash.until < now) {
+        p.flash = null;
+        this.dirty.add(p);
+      }
+      if (p.until <= now) {
+        if (p.path) {
+          [p.x, p.y] = p.path.at(-1)!;
+          p.path = null;
+        }
+        this.next(p);
+      }
+    }
+    // Hand-off meetings end on their own.
+    if (now - this.lastRegroup > 2) this.regroup();
+    for (const cat of this.cats) {
+      if (cat.until > now) continue;
+      this.dirty.add(cat);
+      const dog = cat.kind === "dog";
+      if (cat.path) {
+        [cat.x, cat.y] = cat.path.at(-1)!;
+        cat.path = null;
+        cat.nap = true;
+        // Dogs don't settle for long.
+        cat.until = now + (dog ? 4 + this.random() * 16 : 10 + this.random() * 40);
+        continue;
+      }
+      const L = this.layout;
+      // Dogs like company: they often trot over to someone.
+      const company = dog && this.random() < 0.5 ? this.pick([...this.people.values(), ...this.extras.values()].filter((o) => o.x != null)) : undefined;
+      const target: Point = company
+        ? [this.where(company)[0] + 0.5, this.where(company)[1] + 0.3]
+        : this.random() < (dog ? 0.15 : 0.3) ? L.cat : [1.5 + this.random() * (L.W - 2.5), 1.5 + this.random() * (L.D - 2.5)];
+      const path = this.route(cat.x, cat.y, ...target);
+      if (path.length > 2) path.pop();
+      cat.path = path;
+      cat.t0 = now;
+      cat.nap = false;
+      cat.until = now + pathLength(path) / this.speed;
+    }
+    this.flush();
+  }
+
+  save(): SavedState {
+    const records = { ...this.records };
+    for (const p of this.people.values()) {
+      records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, since: p.since };
+    }
+    return { version: 1, records, pods: this.pods, feed: this.feed, totals: this.totals };
+  }
+
+  // ─── Seating ───────────────────────────────────────────────────────────────
+
+  /** Free the desk kept for someone who's gone for good. */
+  private releaseDesk(id: string): void {
+    for (const pod of Object.values(this.pods)) pod.slots = pod.slots.map((s) => (s === id ? null : s));
+  }
+
+  /** Free the desks kept for anyone not on this list (deleted from office.yaml, or hidden). */
+  keepDesks(known: Set<string>): void {
+    let freed = false;
+    for (const pod of Object.values(this.pods)) {
+      pod.slots = pod.slots.map((s) => {
+        if (!s || known.has(s) || this.has(s)) return s;
+        freed = true;
+        return null;
+      });
+    }
+    if (freed) this.rebuild();
+  }
+
+  /** Regroup desks by team, rebuild the floor plan if it changed, and reseat people. */
+  private rebuild(): void {
+    const present = [...this.people.values()].filter((p) => p.st !== "leaving");
+    const teams = new Map<string, Person[]>();
+    for (const p of present) {
+      const team = p.team || p.source;
+      (teams.get(team) ?? teams.set(team, []).get(team)!).push(p);
+    }
+
+    const pods: SavedState["pods"] = {};
+    let nextOrder = Math.max(0, ...Object.values(this.pods).map((p) => p.order + 1));
+    // Everyone keeps their desk, even while they're out: it waits for them
+    // until they're gone for good. Someone who's here but moved team gives up
+    // their old desk for one in their new team's pod.
+    const teamOf = new Map(present.map((p) => [p.id, p.team || p.source]));
+    for (const team of Object.keys(this.pods)) if (!teams.has(team)) teams.set(team, []);
+    for (const [team, members] of teams) {
+      const slots = (this.pods[team]?.slots ?? []).map((s) => (s && (teamOf.get(s) ?? team) === team ? s : null));
+      members.sort((a, b) => Number(b.lead) - Number(a.lead) || a.since - b.since || (a.id < b.id ? -1 : 1));
+      for (const m of members) {
+        if (slots.includes(m.id)) continue;
+        const free = slots.indexOf(null);
+        if (free >= 0) slots[free] = m.id;
+        else slots.push(m.id);
+      }
+      while (slots.length && slots.at(-1) === null) slots.pop();
+      pods[team] = { order: this.pods[team]?.order ?? nextOrder++, slots };
+    }
+    this.pods = pods;
+
+    const inputs: PodInput[] = [];
+    for (const [team, { slots }] of Object.entries(pods).sort((a, b) => a[1].order - b[1].order)) {
+      if (!slots.length) continue;
+      for (let i = 0; i < slots.length; i += POD_SIZE) {
+        inputs.push({ key: team + (i ? `:${i}` : ""), name: i ? `${team} (${i / POD_SIZE + 1})` : team, slots: slots.slice(i, i + POD_SIZE) });
+      }
+    }
+
+    // Rooms for everyone with a desk, here or not, so the office keeps its shape while they're out.
+    const desked = Object.values(pods).reduce((n, pod) => n + pod.slots.filter(Boolean).length, 0);
+    const layout = buildLayout(inputs, roomsFor(Math.max(present.length, desked)), { season: this.season, reception: !!this.managerProfile });
+    const shape = JSON.stringify([layout.W, layout.D, layout.items, layout.pods]);
+    const changed = shape !== this.shape;
+    if (changed) this.layoutChanged = true;
+    this.shape = shape;
+    this.layout = layout;
+    this.route = makeRouter(layout);
+    if (changed) {
+      // Rooms may have moved: start meetings afresh in the new floor plan.
+      this.meetings.clear();
+      for (const p of this.people.values()) {
+        p.meeting = null;
+        p.place = null;
+      }
+    }
+
+    for (const p of this.people.values()) {
+      const desk = layout.desks[p.id] ?? null;
+      const moved = JSON.stringify(desk) !== JSON.stringify(p.desk);
+      p.desk = desk;
+      if (changed && p.x != null) {
+        this.halt(p);
+        p.x = Math.min(p.x, layout.W - 0.5);
+        p.y = Math.min(p.y!, layout.D - 0.5);
+        this.dirty.add(p);
+      }
+      if (p.st === "leaving") {
+        if (changed) this.behave(p);
+      } else if (moved || changed) {
+        this.behave(p, true);
+      }
+    }
+
+    if (changed) this.regroup();
+
+    const petCount = this.pet !== "none" && this.people.size ? Math.min(6, 1 + Math.floor(this.people.size / 25)) : 0;
+    const kindAt = (i: number): "cat" | "dog" => (this.pet === "both" ? (i % 2 ? "dog" : "cat") : this.pet === "dog" ? "dog" : "cat");
+    this.cats = this.cats.filter((c, i) => c.kind === kindAt(i));
+    while (this.cats.length < petCount) {
+      const i = this.cats.length;
+      this.cats.push({ id: "cat" + i, kind: kindAt(i), x: layout.cat[0], y: layout.cat[1], path: null, t0: 0, dir: 0, nap: true, until: 0 });
+    }
+    this.cats.length = petCount;
+    // The manager and anyone at reception follow the floor plan too.
+    for (const p of this.extras.values()) {
+      if (changed && p.x != null) {
+        this.halt(p);
+        p.x = Math.min(p.x, layout.W - 0.5);
+        p.y = Math.min(p.y!, layout.D - 0.5);
+      }
+      if (p.kind === "manager") {
+        p.desk = layout.reception ? { seat: layout.reception.seat, side: layout.reception.front[0] } : null;
+        if (changed || !p.q.length) this.managerIdle(p, true);
+      } else if (p.kind === "owner") {
+        if (changed) this.seatOwner();
+      } else if (changed) {
+        this.queue(p, p.act, [{ go: layout.lift }, { end: true }]);
+      }
+    }
+    if (changed) {
+      for (const cat of this.cats) {
+        cat.path = null;
+        [cat.x, cat.y] = layout.cat;
+        cat.nap = true;
+        cat.until = this.now + 5;
+        this.dirty.add(cat);
+      }
+    }
+  }
+
+  private reshuffleApprovals(): void {
+    const line = [...this.people.values()].filter((p) => p.st === "waiting").map((p) => p.id).join();
+    if (line === this.approvalLine) return;
+    this.approvalLine = line;
+    for (const p of this.people.values()) if (p.st === "waiting") this.behave(p);
+  }
+
+  // ─── Reception ─────────────────────────────────────────────────────────────
+
+  private seasonNow(): Season | null {
+    if (this.seasonal === false) return null;
+    if (this.seasonal !== true) return this.seasonal;
+    return seasonFor(new Date(this.now * 1000), this.timezone);
+  }
+
+  private person(id: string, kind: Person["kind"], profile: Profile): Person {
+    return {
+      id, kind, ...profile, xp: 0, done: 0, ok: 0, bad: 0, ties: {}, since: this.now,
+      x: null, y: null, path: null, t0: 0, dir: 1, pose: "stand", icon: null, mug: false,
+      q: [], until: 0, spot: null, desk: null,
+      st: "idle", act: "", task: null, tool: null, ask: null, error: null, spent: 0, budget: 0, activity: null,
+      say: null, sayT: 0, spoke: 0, flash: null, recentlyDone: new Set(), workSec: 0,
+      with: [], meeting: null, place: null, pace: 1, carry: false, checkIn: false, rushUntil: 0, nextEmote: 0, dropAt: 0,
+    };
+  }
+
+  /** You: always at your desk, working away, saying nothing. */
+  private seatOwner(): void {
+    const old = this.extras.get(OWNER_ID);
+    const profile = this.ownerProfile;
+    if (!profile) {
+      if (old) {
+        this.extras.delete(OWNER_ID);
+        this.gone.push(OWNER_ID);
+      }
+      return;
+    }
+    const p = old ?? this.person(OWNER_ID, "owner", profile);
+    if (old) Object.assign(old, profile);
+    const seat = this.layout.study.seat;
+    p.desk = { seat, side: this.layout.door };
+    this.halt(p);
+    [p.x, p.y] = seat;
+    p.xp = 25 * 11 * 11; // the corner office comes with the best desk
+    p.st = "working";
+    this.extras.set(OWNER_ID, p);
+    this.queue(p, "At your desk", [{ wait: FOREVER, pose: "type", dir: 0 }]);
+    this.dirty.add(p);
+  }
+
+  /** Put the configured manager behind reception (or send them home). */
+  private hireManager(): void {
+    const old = this.extras.get(MANAGER_ID);
+    const profile = this.managerProfile;
+    if (!profile) {
+      if (old) {
+        this.extras.delete(MANAGER_ID);
+        this.gone.push(MANAGER_ID);
+        this.rebuild();
+      }
+      return;
+    }
+    if (old) {
+      Object.assign(old, profile);
+      this.dirty.add(old);
+      return;
+    }
+    if (!this.layout.reception) this.rebuild();
+    const m = this.person(MANAGER_ID, "manager", profile);
+    const R = this.layout.reception!;
+    m.desk = { seat: R.seat, side: R.front[0] };
+    [m.x, m.y] = R.seat;
+    this.extras.set(MANAGER_ID, m);
+    this.managerIdle(m, true);
+  }
+
+  /** Mostly at the front desk; now and then a coffee, a walk round with the watering can, or the pet. */
+  private managerIdle(m: Person, stay: boolean): void {
+    const seat = m.desk?.seat;
+    if (!seat) return;
+    const atDesk: Step[] = [{ go: seat }, { wait: 30 + this.random() * 60, dir: 1 }];
+    const roll = this.random();
+    if (stay || roll < 0.55) return this.queue(m, "At reception", atDesk);
+    const S = this.layout.spots;
+    if (roll < 0.75 && S.coffee.length) {
+      return this.queue(m, "Getting coffee", [{ go: this.pick(S.coffee) }, { wait: 4, dir: 3 }, { go: seat, mug: true }, { wait: 30, dir: 1, icon: "cup" }]);
+    }
+    if (roll < 0.9) {
+      const plants = this.layout.items.filter((it) => it.k === "plant");
+      const plant = plants.length ? this.pick(plants) : null;
+      if (plant) return this.queue(m, "Watering the plants", [{ go: [plant.x + 0.6, plant.y + 0.6] }, { wait: 4, dir: 3, icon: "drop" }, ...atDesk]);
+    }
+    const pet = this.cats.length ? this.pick(this.cats) : null;
+    if (pet) {
+      this.haltCat(pet);
+      pet.until = this.now + 14;
+      pet.nap = false;
+      this.dirty.add(pet);
+      return this.queue(m, `Fussing the ${pet.kind}`, [{ go: [pet.x, Math.max(0.6, pet.y - 0.6)] }, { wait: 5, dir: 1, icon: "heart" }, ...atDesk]);
+    }
+    this.queue(m, "At reception", atDesk);
+  }
+
+  private scheduleVisitors(now: number): void {
+    const forYou = this.extras.has(OWNER_ID);
+    if (!this.visitors || !this.extras.has(MANAGER_ID) || (!this.people.size && !forYou)) return;
+    if (!this.nextVisit) this.nextVisit = now + this.visitors * 60 * (0.6 + this.random() * 0.8);
+    if (now < this.nextVisit) return;
+    this.nextVisit = now + this.visitors * 60 * (0.6 + this.random() * 0.8);
+    // Now and then the parcel's for you; with nobody else in, it always is.
+    const roll = this.random();
+    this.spawnVisitor(!this.people.size || (forYou && roll < 0.25) ? "parcel" : roll < 0.6 ? "delivery" : "guest");
+  }
+
+  /**
+   * A courier drops off a parcel (for someone, or for you), or a guest calls
+   * in to see someone. Both leave by the lift.
+   */
+  private spawnVisitor(kind: "delivery" | "guest" | "parcel"): void {
+    const m = this.extras.get(MANAGER_ID);
+    const R = this.layout.reception;
+    if (!m || !R) return;
+    const you = kind === "parcel" ? this.extras.get(OWNER_ID) : undefined;
+    if (kind === "parcel" && !you) return;
+    const host = you ?? this.pick([...this.people.values()].filter((p) => p.desk && p.st !== "leaving"));
+    if (!host) return;
+    const n = ++this.visitSeq;
+    const courier = kind !== "guest";
+    const look: Look = courier
+      ? { ...m.look, shirt: "#8a5a2b", shirt2: "#6e4520", pants: "#4b3621", style: "cap", hat: "#e0a83a", glasses: false }
+      : { ...this.pick([...this.people.values()]).look, style: this.pick(["short", "bob", "long", "bald", "fluff"] as const) };
+    const v = this.person(`visitor:${n}`, "visitor", {
+      name: courier ? "Courier" : "Guest", source: "office", role: courier ? "Delivery" : `Visiting ${host.name}`, team: "",
+      lead: false, boss: null, look, traits: [], likes: m.likes, lines: [], url: null, persona: m.persona,
+    });
+    [v.x, v.y] = this.layout.lift;
+    this.extras.set(v.id, v);
+    const spot = R.front[1] ?? R.front[0];
+    const [lx, ly] = this.layout.lift;
+    const walk = pathLength(this.route(lx, ly, ...spot)) / this.speed;
+    const talk = courier ? 4 : 9;
+    if (courier) {
+      this.queue(v, "Delivering a parcel", [
+        { go: spot, carry: true }, { wait: talk, dir: 3, say: this.pick(COURIER), carry: false }, { go: this.layout.lift }, { end: true },
+      ]);
+      const signFor: Step[] = [
+        { go: m.desk!.seat }, { wait: Math.max(0.5, walk - pathLength(this.route(m.x!, m.y!, ...m.desk!.seat)) / this.speed), dir: 1 },
+        { wait: talk, dir: 1, say: you ? "Thanks! That’s for the boss." : "Thanks! I’ll take that." },
+      ];
+      if (you) {
+        // Through your door (it opens for them) to hand it to you at your desk, and back out.
+        const S = this.layout.study;
+        this.queue(m, "Taking you a parcel", [
+          ...signFor,
+          { go: S.outside, carry: true }, { wait: 0.5, dir: 3, carry: true }, { go: S.inside, carry: true }, { go: S.beside, carry: true },
+          { wait: 3, dir: 3, say: this.pick(FOR_YOU), carry: false, give: OWNER_ID },
+          { go: S.inside }, { go: S.outside },
+        ]);
+        this.post("visitor", m, `A parcel arrived for you. ${m.name} is bringing it up`);
+      } else {
+        this.queue(m, "Signing for a parcel", [
+          ...signFor,
+          { go: host.desk!.side, carry: true }, { wait: 3, dir: 3, say: `This came for you, ${host.name}.`, carry: false },
+        ]);
+        this.post("visitor", m, `A parcel arrived for ${host.name}`);
+      }
+    } else {
+      this.queue(v, `Visiting ${host.name}`, [
+        { go: spot }, { wait: talk, dir: 3, say: this.pick(GUESTS).replace("{name}", host.name) }, { go: this.layout.lift }, { end: true },
+      ]);
+      this.queue(m, "Welcoming a guest", [
+        { go: m.desk!.seat }, { wait: Math.max(0.5, walk + 1.5 - pathLength(this.route(m.x!, m.y!, ...m.desk!.seat)) / this.speed), dir: 1 },
+        { wait: talk - 1.5, dir: 1, say: this.pick(GREETINGS) },
+      ]);
+      this.post("visitor", m, `A guest dropped by to see ${host.name}`);
+    }
+  }
+
+  // ─── Behaviour ─────────────────────────────────────────────────────────────
+
+  private activityText(p: Person): string {
+    const meeting = this.meetingText(p);
+    if (p.st === "working") {
+      const doing = p.activity || p.task?.title || "Working";
+      return meeting ? `${meeting} · ${doing}` : doing;
+    }
+    return meeting ? `In ${meeting}` : p.act;
+  }
+
+  private meetingText(p: Person): string | null {
+    const m = p.meeting ? this.meetings.get(p.meeting) : undefined;
+    if (!m) return null;
+    const others = m.members.filter((id) => id !== p.id).map((id) => this.people.get(id)?.name).filter(Boolean) as string[];
+    const names = others.length <= 2 ? others.join(" and ") : `${others.slice(0, -1).join(", ")} and ${others.at(-1)}`;
+    return `${m.room.name} with ${names}`;
+  }
+
+  // ─── Meetings ──────────────────────────────────────────────────────────────
+
+  /**
+   * Works out who is working together and gives each group a meeting room:
+   * agents working with each other (StatusEvent.with), agents from the same
+   * source working on the same task, and a hand-off's two agents for a short
+   * while. Everyone whose meeting changed goes there, or back to their desk.
+   */
+  private regroup(): void {
+    this.lastRegroup = this.now;
+    this.handoffs = this.handoffs.filter(([, , until]) => until > this.now);
+    const rooms = this.layout?.rooms ?? [];
+
+    // Union-find over the people who can be in a meeting.
+    const parent = new Map<string, string>();
+    const find = (id: string): string => {
+      let r = id;
+      while (parent.get(r) !== r) r = parent.get(r)!;
+      parent.set(id, r);
+      return r;
+    };
+    const join = (a: string, b: string) => {
+      if (parent.has(a) && parent.has(b)) parent.set(find(a), find(b));
+    };
+    const inHandoff = new Set(this.handoffs.flatMap(([a, b]) => [a, b]));
+    for (const p of this.people.values()) {
+      if (p.desk && (p.st === "working" || (p.st === "idle" && inHandoff.has(p.id)))) parent.set(p.id, p.id);
+    }
+    const byTask = new Map<string, string>();
+    for (const id of parent.keys()) {
+      const p = this.people.get(id)!;
+      for (const w of p.with) join(id, w);
+      if (p.st === "working" && p.task) {
+        const key = `${p.source}|${p.task.id}`;
+        if (byTask.has(key)) join(id, byTask.get(key)!);
+        else byTask.set(key, id);
+      }
+    }
+    for (const [a, b] of this.handoffs) join(a, b);
+
+    const groups = new Map<string, string[]>();
+    for (const id of parent.keys()) (groups.get(find(id)) ?? groups.set(find(id), []).get(find(id))!).push(id);
+    const wanted = [...groups.values()].filter((g) => g.length > 1).sort((a, b) => b.length - a.length);
+
+    // Keep groups in the room they already have; find the nearest free room for new ones.
+    const next = new Map<string, Meeting>();
+    const fresh: string[][] = [];
+    for (const members of wanted) {
+      const counts = new Map<string, number>();
+      for (const id of members) {
+        const m = this.people.get(id)!.meeting;
+        if (m && this.meetings.has(m) && !next.has(m)) counts.set(m, (counts.get(m) ?? 0) + 1);
+      }
+      const keep = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (keep) next.set(keep, { room: this.meetings.get(keep)!.room, members });
+      else fresh.push(members);
+    }
+    for (const members of fresh) {
+      const desks = members.map((id) => this.people.get(id)!.desk!.seat);
+      const cx = desks.reduce((s, d) => s + d[0], 0) / desks.length;
+      const cy = desks.reduce((s, d) => s + d[1], 0) / desks.length;
+      const room = rooms
+        .filter((r) => !next.has(r.key))
+        .sort((a, b) => Math.hypot(a.centre[0] - cx, a.centre[1] - cy) - Math.hypot(b.centre[0] - cx, b.centre[1] - cy))[0];
+      if (!room) continue; // every room's busy: they work from their desks
+      next.set(room.key, { room, members });
+      const who = [...members].sort().join();
+      const last = this.announced.get(who);
+      this.announced.set(who, this.now);
+      if (this.announced.size > 200) this.announced.delete(this.announced.keys().next().value!);
+      if (last != null && this.now - last < 180) continue;
+      const names = members.map((id) => this.people.get(id)!.name);
+      const list = names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+      this.post("meeting", this.people.get(members[0])!, `${list} are meeting in ${room.name}`);
+    }
+
+    // Seat everyone: keep their place if they had one in the same room; chairs first.
+    const placed = new Map<string, { meeting: string; place: Place }>();
+    for (const [key, m] of next) {
+      const taken = new Set<Place>();
+      const stay = m.members.filter((id) => this.people.get(id)!.meeting === key && this.people.get(id)!.place);
+      for (const id of stay) taken.add(this.people.get(id)!.place!);
+      for (const id of stay) placed.set(id, { meeting: key, place: this.people.get(id)!.place! });
+      for (const id of m.members) {
+        if (placed.has(id)) continue;
+        const place = m.room.places.find((pl) => !taken.has(pl));
+        if (!place) break; // a full room: the rest stay at their desks
+        taken.add(place);
+        placed.set(id, { meeting: key, place });
+      }
+      m.members = m.members.filter((id) => placed.has(id));
+    }
+    this.meetings = next;
+
+    for (const p of this.people.values()) {
+      const want = placed.get(p.id);
+      if ((want?.meeting ?? null) === p.meeting && (want?.place ?? null) === p.place) continue;
+      p.meeting = want?.meeting ?? null;
+      p.place = want?.place ?? null;
+      if (p.st !== "leaving") this.behave(p);
+    }
+    // Names in "In Room 2 with …" change as people come and go.
+    for (const m of this.meetings.values()) {
+      for (const id of m.members) {
+        const p = this.people.get(id)!;
+        const act = this.activityText(p);
+        if (act !== p.act) {
+          p.act = act;
+          this.dirty.add(p);
+        }
+      }
+    }
+  }
+
+  /** Decide what an agent does for its current status. `resume` = after a reseat. */
+  private behave(p: Person, resume = false): void {
+    if (p.x == null) {
+      // Newcomers arrive by lift once the office is running.
+      [p.x, p.y] = this.started ? this.layout.lift : p.desk?.seat ?? this.layout.lift;
+    }
+    if (resume && !this.started && p.desk) [p.x, p.y] = p.desk.seat;
+    const L = this.layout;
+    if (p.st === "leaving") return this.queue(p, "Leaving", [{ go: L.lift }, { end: true }]);
+    const seat = p.desk?.seat;
+    if (!seat) return;
+    const sit = (extra: Partial<Extract<Step, { wait: number }>> = {}): Step[] => [{ go: seat }, { wait: FOREVER, pose: "sit", dir: 0, ...extra }];
+
+    // In a meeting: go to their place in the room and stay until it ends.
+    if (p.place && (p.st === "working" || p.st === "idle")) {
+      const place = p.place;
+      this.queue(p, this.activityText(p), [
+        { go: place.at },
+        { wait: FOREVER, pose: place.sit ? "sit" : "stand", dir: place.dir, icon: "dots", talk: true },
+      ]);
+      return;
+    }
+
+    switch (p.st) {
+      case "working":
+        this.queue(p, this.activityText(p), sit({ pose: "type" }));
+        if (!resume && this.random() < 0.3) this.speak(p, this.line(p, "work"));
+        return;
+      case "paused":
+        return this.queue(p, "Paused", sit({ pose: "nap", icon: "pause" }));
+      case "failed":
+        return this.queue(p, "Last run failed", sit({ icon: "bang" }));
+      case "waiting": {
+        const place = [...this.people.values()].filter((o) => o.st === "waiting").indexOf(p);
+        const spot = L.spots.queue[place];
+        return this.queue(p, "Needs your decision", spot ? [{ go: spot }, { wait: FOREVER, dir: 3, icon: "bang" }] : sit({ icon: "bang" }));
+      }
+      case "blocked": {
+        const boss = this.bossOf(p);
+        const visit: Step[] = boss?.desk && !resume ? [{ go: boss.desk.side }, { wait: 12, dir: 3, icon: "ask", say: this.line(p, "stuck") }] : [];
+        return this.queue(p, "Stuck", [...visit, ...sit({ icon: "ask" })]);
+      }
+      default:
+        this.idle(p, true);
+    }
+  }
+
+  /** Who a blocked agent goes to: reportsTo, else the team lead. */
+  private bossOf(p: Person): Person | undefined {
+    const direct = p.boss ? this.people.get(p.boss) : undefined;
+    if (direct && direct !== p && direct.st !== "leaving") return direct;
+    return [...this.people.values()].find((o) => o !== p && o.lead && (o.team || o.source) === (p.team || p.source) && o.st !== "leaving");
+  }
+
+  private idle(p: Person, stayAtDesk: boolean): void {
+    const S = this.layout.spots;
+    const seat = p.desk!.seat;
+    const between = (a: number, b: number) => a + this.random() * (b - a);
+    const atDesk: Step[] = [{ go: seat }, { wait: between(8, 20), pose: "sit", dir: 0 }];
+    if (stayAtDesk) return this.queue(p, "At their desk", atDesk);
+
+    const likes = Object.entries(p.likes) as Array<[Activity, number]>;
+    let roll = this.random() * likes.reduce((sum, [, w]) => sum + w, 0);
+    let choice: Activity = "desk";
+    for (const [k, w] of likes) {
+      if ((roll -= w) <= 0) {
+        choice = k;
+        break;
+      }
+    }
+    // Ops people look in on the servers now and then.
+    if (p.persona.id === "ops" && this.random() < 0.3) {
+      const rack = this.near(p, this.layout.servers.spots);
+      if (rack) {
+        this.queue(p, "Checking on the servers", [{ go: rack }, { wait: between(8, 16), dir: 3, icon: "dots" }]);
+        p.spot = rack;
+        return;
+      }
+    }
+    const places: Partial<Record<Activity, Point[]>> = { coffee: S.coffee, window: S.window, board: S.board, read: S.shelf, nap: S.sofa, cooler: S.cooler };
+    const place = places[choice];
+    const spot = place ? this.near(p, place) : null;
+    if (place && !spot) return this.queue(p, "At their desk", atDesk);
+
+    let act: string;
+    let steps: Step[];
+    switch (choice) {
+      case "coffee":
+        act = p.traits.includes("Tea, never coffee") ? "Making tea" : "Getting coffee";
+        steps = [{ go: spot! }, { wait: 4, dir: 3 }, { go: seat, mug: true }, { wait: between(6, 12), pose: "sit", dir: 0, icon: "cup" }];
+        break;
+      case "window":
+        act = "Staring out of the window";
+        steps = [{ go: spot! }, { wait: between(7, 15), dir: 2, icon: "dots" }];
+        break;
+      case "board":
+        act = "Looking over the board";
+        steps = [{ go: spot! }, { wait: between(6, 12), dir: 3, icon: "dots" }];
+        break;
+      case "nap":
+      case "read": {
+        const nap = choice === "nap";
+        const sofa = nap ? spot : this.near(p, S.sofa);
+        steps = [
+          ...(nap ? [] : [{ go: spot! }, { wait: 3, dir: 2 }]),
+          ...(sofa ? [{ go: [1.6, sofa[1]] as Point }, { go: sofa, raw: true }, { wait: between(14, 30), pose: (nap ? "nap" : "sofa") as Pose, dir: 0, icon: (nap ? "zzz" : "book") as Icon }] : []),
+        ];
+        this.queue(p, nap ? "Having a nap" : "Reading", steps);
+        p.spot = sofa || spot;
+        return;
+      }
+      case "cooler": {
+        // Bring someone else who's at a loose end, if anyone is.
+        const friend = this.pick([...this.people.values()].filter((o) =>
+          o !== p && o.st === "idle" && o.desk && !o.meeting && !o.checkIn && !o.act.startsWith("Chatting by")));
+        const other = friend ? this.near(friend, S.cooler.filter((c) => c !== spot)) : null;
+        if (friend && other) {
+          const face = (a: Point, b: Point) => (Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) ? (b[0] > a[0] ? 0 : 2) : b[1] > a[1] ? 1 : 3);
+          const chat = between(10, 18);
+          this.queue(friend, `Chatting by the water cooler with ${p.name}`, [{ go: other }, { wait: chat, dir: face(other, spot!), icon: "dots", talk: true }]);
+          friend.spot = other;
+          act = `Chatting by the water cooler with ${friend.name}`;
+          steps = [{ go: spot! }, { wait: chat + 2, dir: face(spot!, other), icon: "dots", talk: true }];
+        } else {
+          act = "Getting some water";
+          steps = [{ go: spot! }, { wait: 4, dir: 3, icon: "drop" }, { go: seat }, { wait: between(6, 12), pose: "sit", dir: 0 }];
+        }
+        break;
+      }
+      case "chat": {
+        const others = [...this.people.values()].filter((o) => o !== p && o.desk && o.st !== "paused" && o.st !== "leaving");
+        if (!others.length) return this.queue(p, "At their desk", atDesk);
+        const friend = this.pick(others);
+        act = `Chatting to ${friend.name}`;
+        steps = [{ go: friend.desk!.side }, { wait: between(5, 9), dir: 3, icon: "dots", talk: true }];
+        break;
+      }
+      case "cat":
+        if (this.cats.length) {
+          const cat = this.pick(this.cats);
+          this.haltCat(cat);
+          cat.until = this.now + 16;
+          cat.nap = false;
+          this.dirty.add(cat);
+          act = `Fussing the ${cat.kind}`;
+          steps = [{ go: [cat.x, Math.max(0.6, cat.y - 0.6)] }, { wait: 5, dir: 1, icon: "heart" }];
+          break;
+        }
+      // falls through
+      default:
+        act = "At their desk";
+        steps = atDesk;
+    }
+    this.queue(p, act, steps);
+    p.spot = spot;
+  }
+
+  /** One of the three nearest free spots, so people don't stack up. */
+  private near(p: Person, spots: Point[]): Point | null {
+    const taken = new Set([...this.people.values()].filter((o) => o !== p && o.spot).map((o) => o.spot));
+    const free = spots.filter((s) => !taken.has(s));
+    if (!free.length) return null;
+    const dist = (s: Point) => Math.hypot(s[0] - (p.x ?? 0), s[1] - (p.y ?? 0));
+    return this.pick([...free].sort((a, b) => dist(a) - dist(b)).slice(0, 3));
+  }
+
+  private queue(p: Person, act: string, steps: Step[]): void {
+    this.halt(p);
+    const manager = this.extras.get(MANAGER_ID);
+    const front = this.layout.reception?.front;
+    if (p.checkIn && (p.st === "leaving" || !manager || !front)) p.checkIn = false;
+    if (p.checkIn) {
+      // Newcomers stop at reception first.
+      const i = [...this.people.values()].filter((o) => o.checkIn).indexOf(p);
+      steps = [{ go: front![Math.max(0, i) % front!.length] }, { wait: CHECK_IN, dir: 3, checkIn: true }, ...steps];
+    } else if (p.rushUntil > this.now && steps.some((s) => "go" in s)) {
+      // "!" — then hurry back.
+      const first = steps.findIndex((s) => "go" in s);
+      steps = [{ wait: 0.7, icon: "alert" }, ...steps.map((s, i) => (i === first ? { ...s, rush: true } : s))];
+    }
+    p.q = steps;
+    p.until = 0;
+    p.act = act;
+    p.icon = null;
+    p.mug = false;
+    p.spot = null;
+    if (p.pose !== "walk") p.pose = "stand";
+    this.dirty.add(p);
+    this.next(p);
+  }
+
+  private next(p: Person): void {
+    const step = p.q.shift();
+    if (!step) {
+      p.until = FOREVER;
+      if (p.kind === "manager") return this.managerIdle(p, false);
+      if (p.kind === "owner") return this.seatOwner();
+      if (p.st === "idle" && p.kind === "agent") {
+        p.spot = null;
+        this.idle(p, false);
+      }
+      return;
+    }
+    if ("end" in step && p.kind !== "agent") {
+      this.extras.delete(p.id);
+      this.dirty.delete(p);
+      this.gone.push(p.id);
+      return;
+    }
+    if ("end" in step) {
+      this.people.delete(p.id);
+      this.dirty.delete(p);
+      this.gone.push(p.id);
+      this.records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, since: p.since };
+      return;
+    }
+    this.dirty.add(p);
+    if ("go" in step) {
+      if (Math.hypot(step.go[0] - p.x!, step.go[1] - p.y!) < 0.05) return this.next(p);
+      p.path = step.raw ? [[p.x!, p.y!], step.go] : this.route(p.x!, p.y!, ...step.go);
+      p.t0 = this.now;
+      p.pose = "walk";
+      p.pace = step.rush ? RUSH : 1;
+      p.icon = step.rush ? "alert" : p.st === "waiting" ? "bang" : p.st === "blocked" ? "ask" : null;
+      if (step.mug) p.mug = true;
+      if (step.carry != null) p.carry = step.carry;
+      p.until = this.now + pathLength(p.path) / (this.speed * p.pace);
+    } else {
+      p.pose = step.pose ?? "stand";
+      p.dir = step.dir ?? p.dir;
+      p.icon = step.icon ?? null;
+      p.pace = 1;
+      if (p.pose !== "stand") p.mug = false;
+      if (step.carry != null) p.carry = step.carry;
+      p.until = this.now + step.wait;
+      if (step.say) this.speak(p, step.say);
+      else if (step.talk && this.random() < 0.8) this.speak(p, this.line(p, p.st === "working" ? "work" : "chat"));
+      if (step.give) {
+        // They take it, hold it a moment (a heart for the thought) and put it down.
+        const to = this.extras.get(step.give) ?? this.people.get(step.give);
+        if (to) {
+          to.carry = true;
+          to.dropAt = this.now + 5;
+          to.flash = { icon: "heart", until: this.now + 3 };
+          this.dirty.add(to);
+        }
+      }
+      if (step.checkIn) {
+        p.checkIn = false;
+        const manager = this.extras.get(MANAGER_ID);
+        if (manager && !manager.path) {
+          manager.dir = 1;
+          this.dirty.add(manager);
+          this.speak(manager, this.pick(CHECK_INS).replace("{name}", p.name), 2.5);
+        }
+      }
+    }
+  }
+
+  private where(p: { path: Point[] | null; x: number | null; y: number | null; t0: number; pace?: number }): Point {
+    if (!p.path) return [p.x!, p.y!];
+    let d = (this.now - p.t0) * this.speed * (p.pace ?? 1);
+    for (let i = 1; i < p.path.length; i++) {
+      const [x0, y0] = p.path[i - 1];
+      const [x1, y1] = p.path[i];
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      if (d < len) return [x0 + ((x1 - x0) * d) / len, y0 + ((y1 - y0) * d) / len];
+      d -= len;
+    }
+    return p.path.at(-1)!;
+  }
+
+  private halt(p: Person): void {
+    if (p.path) {
+      [p.x, p.y] = this.where(p);
+      p.path = null;
+    }
+  }
+
+  private haltCat(c: Cat): void {
+    if (c.path) {
+      [c.x, c.y] = this.where(c);
+      c.path = null;
+    }
+  }
+
+  /** Something on brand for their persona to say. Chat mixes in their personality. */
+  private line(p: Person, kind: "work" | "chat" | "done" | "stuck"): string {
+    const lines = kind === "chat" ? [...p.persona.chat, ...p.lines] : p.persona[kind];
+    return this.pick(lines.length ? lines : p.persona.work) ?? "…";
+  }
+
+  private speak(p: Person, text: string, seconds = 4): void {
+    p.say = text;
+    p.sayT = this.now + seconds;
+    p.spoke = this.now;
+    this.dirty.add(p);
+  }
+
+  private gain(p: Person, xp: number): void {
+    const before = levelFor(p.xp);
+    p.xp += xp;
+    this.dirty.add(p);
+    const after = levelFor(p.xp);
+    if (after > before) {
+      const perks = PERKS.filter((k) => k.level > before && k.level <= after).map((k) => k.name);
+      const earned = perks.length ? ` and earned ${perks.join(" and ")}` : "";
+      this.post("level", p, `${p.name} reached level ${after}${earned}`, perks.length > 0);
+      p.flash = { icon: "star", until: this.now + 4 };
+      if (p.st !== "leaving" && p.st !== "paused") this.speak(p, `Level ${after}!`, 4);
+    }
+  }
+
+  private pick<T>(list: readonly T[]): T {
+    return list[Math.floor(this.random() * list.length)];
+  }
+
+  // ─── Feed and board ────────────────────────────────────────────────────────
+
+  private post(type: FeedType, who: Person | null, text: string, big = false): void {
+    const item: FeedItem = { id: ++this.feedId, at: this.now, type, text, ...(who ? { who: who.id } : {}), ...(big ? { big } : {}) };
+    this.feed.unshift(item);
+    if (this.feed.length > FEED_LIMIT) this.feed.length = FEED_LIMIT;
+    this.news.unshift(item);
+  }
+
+  private trackTask(task: TaskRef, column: 0 | 1 | 2 | null, agent: string): void {
+    const known = this.tasks.get(task.id);
+    if (column === null && !known) return;
+    const next: TaskInfo = { title: task.title, column: column ?? known!.column, agent };
+    if (known && known.column === next.column && known.agent === agent) return;
+    this.tasks.delete(task.id); // re-insert so the newest are last
+    this.tasks.set(task.id, next);
+    if (this.tasks.size > MAX_TASKS) this.tasks.delete(this.tasks.keys().next().value!);
+    this.boardChanged = true;
+  }
+
+  private boardView(): Board {
+    const cols: Board = [[], [], []];
+    for (const t of this.tasks.values()) cols[t.column].push(t.agent);
+    return cols.map((c) => c.slice(-9)) as Board;
+  }
+
+  // ─── Views ─────────────────────────────────────────────────────────────────
+
+  private view(p: Person): PersonView {
+    const tie = Object.entries(p.ties).filter(([id]) => this.people.has(id)).sort((a, b) => b[1] - a[1])[0];
+    const flash = p.flash && p.flash.until > this.now ? p.flash.icon : null;
+    return {
+      ...(p.kind !== "agent" ? { kind: p.kind } : {}),
+      ...(p.pace !== 1 ? { pace: p.pace } : {}),
+      ...(p.carry ? { carry: true } : {}),
+      ...(p.kind === "agent" || p.kind === "manager" ? { persona: p.persona.label } : {}),
+      id: p.id, name: p.name, source: p.source, role: p.role, team: p.team || p.source, look: p.look, traits: p.traits,
+      x: p.x ?? 0, y: p.y ?? 0, path: p.path, t0: p.t0, dir: p.dir, pose: p.pose, icon: flash ?? p.icon, mug: p.mug,
+      seat: p.desk?.seat ?? null, st: p.st, act: p.act, tool: p.tool, task: p.task, ask: p.ask, error: p.error,
+      say: p.say, sayT: p.sayT, level: levelFor(p.xp), xp: p.xp, done: p.done, ok: p.ok, bad: p.bad,
+      spent: p.spent, budget: p.budget, since: p.since, url: p.url, tie: tie ? { id: tie[0], n: tie[1] } : null,
+    };
+  }
+
+  private catView(c: Cat): CatView {
+    return { id: c.id, kind: c.kind, x: c.x, y: c.y, path: c.path, t0: c.t0, dir: c.dir, nap: c.nap };
+  }
+
+  private flush(): void {
+    if (!this.dirty.size && !this.gone.length && !this.news.length && !this.layoutChanged && !this.boardChanged && !this.companyChanged) return;
+    const patch: PatchMessage = { t: "patch", now: this.now };
+    if (this.layoutChanged) patch.layout = layoutView(this.layout);
+    if (this.dirty.size) {
+      const people: PersonView[] = [];
+      const cats: CatView[] = [];
+      for (const d of this.dirty) {
+        if ("look" in d) people.push(this.view(d));
+        else cats.push(this.catView(d));
+      }
+      if (people.length) patch.people = people;
+      if (cats.length) patch.cats = cats;
+    }
+    if (this.gone.length) patch.gone = this.gone;
+    if (this.news.length) {
+      patch.feed = this.news;
+      patch.totals = this.totals;
+    }
+    if (this.boardChanged) patch.board = this.boardView();
+    if (this.companyChanged) patch.company = { name: this.name };
+    this.dirty = new Set();
+    this.gone = [];
+    this.news = [];
+    this.layoutChanged = this.boardChanged = this.companyChanged = false;
+    for (const listener of this.listeners) listener(patch);
+  }
+}
+
+function pathLength(path: Point[]): number {
+  let len = 0;
+  for (let i = 1; i < path.length; i++) len += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+  return len;
+}
