@@ -28,6 +28,53 @@ function setup(yaml?: string) {
   return { path, store, office, hub };
 }
 
+test("Ops responds to outages and finishes each repair at the site's rack", () => {
+  const { office } = setup("uptimeKumaToken: test");
+  office.tick(1000);
+  const ops = () => office.init().people.find(p => p.id === "@ops")!;
+  assert.ok(ops().seat);
+  office.heartbeat("1", "Site", false, 1000);
+  assert.equal(ops().icon, "alert");
+  office.heartbeat("1", "Site", true, 1001);
+  assert.equal(office.monitors[0].state, "repairing");
+  office.heartbeat("1", "Site", false, 1002);
+  office.heartbeat("1", "Site", true, 1001);
+  for (let t = 1001; t < 1040; t++) office.tick(t);
+  assert.equal(office.monitors[0].state, "down");
+  office.heartbeat("1", "Site", true, 1040);
+  office.heartbeat("1", "Site", true, 1040);
+  for (let t = 1040; t < 1100; t++) office.tick(t);
+  assert.equal(office.monitors[0].state, "up");
+  assert.equal(ops().pose, "sit");
+});
+
+test("ten sites get distinct reachable racks and the eleventh cannot displace one", () => {
+  const { office } = setup("uptimeKumaToken: test");
+  const layout = buildLayout([], 0, { reception: true });
+  const racks = layout.items.filter(it => it.k === "rack");
+  const route = makeRouter(layout);
+  let from = layout.lift;
+  for (let i = 0; i < 10; i++) {
+    assert.ok(office.heartbeat(String(i), "Site " + i, true, 1000));
+    assert.equal(office.monitors[i].slot, racks[i].rack);
+    const to = layout.servers.spots[i];
+    const path = route(...from, ...to);
+    assert.deepEqual(path.at(-1), to);
+    for (let k = 1; k < path.length; k++) {
+      const [ax, ay] = path[k-1];
+      const [bx, by] = path[k];
+      const steps = Math.ceil(Math.hypot(bx-ax, by-ay) * 20);
+      for (let j = 1; j <= steps; j++) {
+        const x = ax + (bx-ax) * j / steps, y = ay + (by-ay) * j / steps;
+        assert.ok(racks.every(r => x < r.x || x > r.x + 0.75 || y < r.y || y > r.y + 0.8));
+      }
+    }
+    from = to;
+  }
+  assert.equal(office.heartbeat("extra", "Extra", true, 1001), false);
+  assert.ok(office.heartbeat("9", "Site 9", false, 1002));
+});
+
 test("generated looks are deterministic per agent key", () => {
   const a = generateAgent("dummy:ada", { source: "dummy" });
   const b = generateAgent("dummy:ada", { source: "dummy" });
@@ -523,6 +570,36 @@ test("an agent who picks up work away from their desk shows “!” and hurries 
   assert.equal(p.icon, "alert");
 });
 
+test("the final step onto the sofa starts beside its actual position", () => {
+  const { hub, office } = staffed("agents:\n  cc:a: { name: Ada, likes: { desk: 0, coffee: 0, window: 0, chat: 0, read: 0, board: 0, cat: 0, nap: 9, cooler: 0 } }\n");
+  hub.ingest({ source: "cc", events: [{ type: "agent.hello", agent: "a" }] }, 1000);
+  let reached = false;
+  hub.ingest({ source: "cc", events: Array.from({ length: 12 }, (_, i) => ({
+    type: "agent.hello", agent: `neighbour-${i}`, team: `Team ${i % 6}`,
+  })) }, 1000);
+  for (let t = 1000; t < 1150 && !reached; t += 0.1) {
+    office.tick(t);
+    const p = find(office, "cc:a")!;
+    const sofa = office.init().layout.items.find(it => it.k === "sofa");
+    if (sofa && p.act === "Having a nap" && p.path) {
+      const end = p.path.at(-1)!;
+      if (Math.abs(end[0] - sofa.x - 0.85) < 0.001) {
+        assert.ok(Math.hypot(p.path[0][0] - end[0], p.path[0][1] - end[1]) < 1);
+        reached = true;
+      }
+    }
+  }
+  assert.ok(reached);
+});
+
+test("paths stay on the accessible floor for outdoor and disconnected destinations", () => {
+  const areas = [0, 6].map(x => ({ x, y: 0, w: 2, h: 2 }));
+  const route = makeRouter({ W: 8, D: 2, solid: [], areas });
+  for (const target of [2.5, 7]) {
+    assert.ok(route(1, 1, target, 1).every(([x,y]) => x >= 0 && x < 2 && y >= 0 && y < 2));
+  }
+});
+
 test("idle agents chat by the water cooler", () => {
   const zero = "{ desk: 0, coffee: 0, window: 0, chat: 0, read: 0, board: 0, cat: 0, nap: 0, cooler: 9 }";
   const { hub, office } = staffed(`agents:\n  cc:a: { name: Ada, likes: ${zero} }\n  cc:b: { name: Bo, likes: ${zero} }\n`, { manager: null });
@@ -722,7 +799,7 @@ test("the server room is built on behind the back wall by the lift, racks inside
     const lift = layout.items.find((it) => it.k === "lift")!;
     assert.ok(S.x - (lift.x + 1.7) < 1.5, `${n}: next to the lift`);
     const racks = layout.items.filter((it) => it.k === "rack");
-    assert.ok(racks.length >= 4 && racks.every((r) => r.x >= S.x && r.x < S.x + S.w && r.y >= S.y && r.y < S.y + S.h), `${n}: the racks are all in it`);
+    assert.ok(racks.length === 10 && racks.every((r) => r.x >= S.x && r.x < S.x + S.w && r.y >= S.y && r.y < S.y + S.h), `${n}: the racks are all in it`);
     const door = layout.items.find((it) => it.k === "serverdoor")!;
     assert.ok(door && Math.abs(door.y - hall.y) < 1e-6 && door.x > S.x && door.x < S.x + S.w, `${n}: its door is in the wall between`);
     const route = makeRouter(layout);

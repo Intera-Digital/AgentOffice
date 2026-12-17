@@ -322,6 +322,7 @@ export interface AreaView {
 export type Season = "christmas" | "halloween" | "valentine";
 
 export interface LayoutItem {
+  rack?: number;
   k: ItemKind;
   x: number;
   y: number;
@@ -402,7 +403,16 @@ export interface Totals {
 /** Board columns (to do, doing, done): agent ids, one sticky note each. */
 export type Board = [Array<string | null>, Array<string | null>, Array<string | null>];
 
+export interface MonitorView {
+  id: string;
+  name: string;
+  slot: number;
+  state: "up" | "down" | "repairing";
+  at: number;
+}
+
 export interface InitMessage {
+  monitors?: MonitorView[];
   t: "init";
   protocol: number;
   now: number;
@@ -419,6 +429,7 @@ export interface InitMessage {
 }
 
 export interface PatchMessage {
+  monitors?: MonitorView[];
   t: "patch";
   now: number;
   layout?: LayoutView;

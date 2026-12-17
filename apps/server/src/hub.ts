@@ -46,11 +46,18 @@ export class Hub {
     this.office = office;
     this.log = log;
     this.office.keepDesks(this.knownAgents(store.config));
+    this.staffOps();
   }
 
   /** Agents in office.yaml (and not hidden): their desks are kept while they're out. */
   private knownAgents(config: OfficeConfig): Set<string> {
-    return new Set(Object.entries(config.agents).filter(([, a]) => !a.hidden).map(([key]) => key));
+    return new Set(["@ops", ...Object.entries(config.agents).filter(([, a]) => !a.hidden).map(([key]) => key)]);
+  }
+
+  private staffOps(): void {
+    if (this.config.uptimeKumaToken || this.office.monitors.length) {
+      this.office.admit("@ops", this.profile("@ops", { name: "Sam", source: "Facilities", role: "Site reliability engineer", persona: "ops", team: "Operations" }));
+    }
   }
 
   get config(): OfficeConfig {
@@ -285,5 +292,6 @@ export class Hub {
       }
     }
     this.office.keepDesks(this.knownAgents(config));
+    this.staffOps();
   }
 }
