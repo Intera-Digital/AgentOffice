@@ -7,7 +7,8 @@
  *   Paperclip                                  Office
  *   agent running a heartbeat                  working, on its in-progress task
  *   agent with a pending approval request      waiting: queues at the door to ask you
- *   agent idle/active with a blocked task      blocked
+ *   active agent with a blocked task           blocked
+ *   idle agent with a blocked task             idle, with the issue linked
  *   agent paused                               paused
  *   agent in error                             failed (shows the error)
  *   agent otherwise                            idle (wanders, coffee…)
@@ -164,6 +165,7 @@ export class PaperclipMapper {
       return { ...base, state: "working", ...(task ? { task } : { activity: "Heartbeat: checking for work" }) };
     }
     const blocked = pick("blocked");
+    if (blocked && a.status === "idle") return { ...base, state: "idle", task: ref(blocked), activity: `Assigned blocked issue: ${blocked.identifier ?? blocked.title}` };
     if (blocked) return { ...base, state: "blocked", task: ref(blocked), activity: `Blocked on ${blocked.identifier ?? blocked.title}` };
     const review = pick("in_review");
     if (review) return { ...base, state: "idle", activity: `In review: ${review.title}` };

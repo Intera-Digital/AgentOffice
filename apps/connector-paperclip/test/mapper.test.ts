@@ -57,7 +57,10 @@ test("paused, error and blocked map to their office states", () => {
   assert.equal(by.p.activity, "Paused: out of budget");
   assert.equal(by.e.state, "failed");
   assert.equal(by.e.error, "Rate limited");
-  assert.equal(by.eng.state, "blocked");
+  assert.equal(by.eng.state, "idle");
+  assert.equal(by.eng.task?.id, "ACM-1");
+  const active = m.update(snap({ agents: [agent("eng", { status: "active" })], issues: [issue("1", { status: "blocked" })] }));
+  assert.equal(of(active, "agent.status")[0].state, "blocked");
 });
 
 test("a pending approval puts the requester in the queue to ask you", () => {

@@ -16,6 +16,7 @@ Shows the agents of a Paperclip instance in an Agent Office.
 Usage: agent-office-paperclip [options]
 
   -p, --paperclip <url>  Paperclip, e.g. http://localhost:3100      [env PAPERCLIP_URL]
+      --ui-url <url>     public Paperclip origin for browser links [env PAPERCLIP_UI_URL]
   -k, --key <key>        Paperclip board API key; not needed in local trusted mode
                          [env PAPERCLIP_API_KEY]
   -c, --company <id>     only this company (id or issue prefix); repeatable. Default: all
@@ -31,6 +32,7 @@ Usage: agent-office-paperclip [options]
 const { values: args } = parseArgs({
   options: {
     paperclip: { type: "string", short: "p", default: process.env.PAPERCLIP_URL ?? "http://localhost:3100" },
+    "ui-url": { type: "string", default: process.env.PAPERCLIP_UI_URL },
     key: { type: "string", short: "k", default: process.env.PAPERCLIP_API_KEY },
     company: { type: "string", short: "c", multiple: true },
     url: { type: "string", short: "u", default: process.env.AGENT_OFFICE_URL ?? "http://localhost:4300" },
@@ -53,7 +55,16 @@ if (args.version) {
 
 const log = (msg: string) => console.log(`${new Date().toISOString().slice(11, 19)}  ${msg}`);
 const paperclip = new PaperclipClient(args.paperclip!, args.key);
-const mapper = new PaperclipMapper(paperclip.base);
+let uiBase = paperclip.base;
+if (args["ui-url"]) {
+  const url = URL.parse(args["ui-url"]);
+  if (!url || !["http:", "https:"].includes(url.protocol)) {
+    console.error("--ui-url requires an absolute HTTP or HTTPS URL");
+    process.exit(2);
+  }
+  uiBase = url.origin;
+}
+const mapper = new PaperclipMapper(uiBase);
 const interval = Math.max(1, Number(args.interval) || 5) * 1000;
 const officeUrl = /^https?:\/\//.test(args.url!) ? args.url! : `http://${args.url}`;
 

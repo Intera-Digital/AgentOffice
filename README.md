@@ -94,6 +94,8 @@ Run this on the Paperclip host or another machine that can reach its API and the
 
 ```bash
 export PAPERCLIP_URL=http://localhost:3100
+# Optional: address viewers use to open approvals, issues and agent profiles.
+export PAPERCLIP_UI_URL=https://paperclip.example.com
 export PAPERCLIP_API_KEY='YOUR-PAPERCLIP-BOARD-KEY'
 export AGENT_OFFICE_URL=http://192.168.1.50:4300
 export AGENT_OFFICE_TOKEN='YOUR-CONNECTOR-TOKEN'
@@ -210,7 +212,8 @@ How Paperclip shows up in the office:
 |---|---|
 | Agent running a heartbeat | Working at their desk, on their in-progress task |
 | Agent that requested an approval (a hire, a strategy, a budget override) | Queues at your door with the request |
-| Agent with a blocked task | Blocked |
+| Idle agent assigned a blocked task | Idle, with a link to the blocked issue |
+| Active agent assigned a blocked task | Blocked |
 | Paused agent (including out of budget) | Paused, with the reason |
 | Agent in error | Failed, with the error |
 | Any other agent | Idle; the card shows what's next or in review |
