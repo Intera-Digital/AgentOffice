@@ -7,9 +7,10 @@
  * darkens everything except lamps, screens and the door.
  */
 import { hasPerk, type Icon, type LayoutItem, type LayoutView } from "@agent-office/protocol";
-import { drawCat, drawIcon, personSprite } from "./gfx/characters.ts";
-import { buildFloor, chairSprite, deskSprite, deskTopSprite, EMPTY_DESK, FOOTPRINTS, furnitureSprite, type Floor } from "./gfx/furniture.ts";
-import { canvas, clamp, ctx2d, faceX, faceY, iso, mix, top, type Sprite } from "./gfx/iso.ts";
+import { drawCat, drawDog, drawIcon, personSprite } from "./gfx/characters.ts";
+import { buildFloor, chairSprite, deskSprite, deskTopSprite, EMPTY_DESK, footprintFor, furnitureSprite, glassSprite, meetingChairSprite, OFFICE_WALL_H, officeDoorSprite, wallSprite, type Floor } from "./gfx/furniture.ts";
+import { box, canvas, clamp, ctx2d, faceX, faceY, fillPoly, iso, mix, top, type Sprite } from "./gfx/iso.ts";
+import { BULB_COLOURS, BULB_GLOWS, christmasLights, GLOW, lit, MINI_TREE, type Bulb } from "./gfx/lights.ts";
 import type { Cat, Person, World } from "./world.ts";
 
 const ZOOMS = [0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8];
@@ -70,6 +71,7 @@ export class Renderer {
   private floor: Floor | null = null;
   private size: { W: number; D: number } | null = null;
   private items: Drawable[] = [];
+  private bulbs: Bulb[] = [];
   private zoom = 2;
   private camX = 0;
   private camY = 0;
@@ -102,9 +104,10 @@ export class Renderer {
     const resized = !!this.size && (this.size.W !== layout.W || this.size.D !== layout.D);
     this.size = { W: layout.W, D: layout.D };
     this.floor = buildFloor(layout);
+    this.bulbs = layout.season === "christmas" ? christmasLights(layout) : [];
     this.items = [];
     for (const it of layout.items) {
-      const fp = FOOTPRINTS[it.k];
+      const fp = footprintFor(it.k, it.dir, it.len);
       if (!fp) continue; // wall-mounted things are part of the floor image or drawn live
       if (it.k === "desk") {
         this.items.push({ item: it, x0: it.x, y0: it.y, x1: it.x + 0.95, y1: it.y + 1.8 });
@@ -113,7 +116,14 @@ export class Renderer {
           x0: it.x - 1.1, x1: it.x - 0.85, y0: it.y + 0.6, y1: it.y + 1.2,
         });
       } else {
-        this.items.push({ item: { ...it, sprite: furnitureSprite(it.k, it.x, it.y) }, x0: it.x + fp[0], y0: it.y + fp[1], x1: it.x + fp[2], y1: it.y + fp[3] });
+        const sprite =
+          it.k === "mchair" ? meetingChairSprite(it.dir)
+          : it.k === "glass" ? glassSprite(it.dir, it.len)
+          : it.k === "wall" ? wallSprite(it.dir, it.len, it.low)
+          : it.k === "officedoor" ? officeDoorSprite(layout.season === "christmas")
+          : furnitureSprite(it.k, it.x, it.y, it.dir);
+        const [fx0, fy0, fx1, fy1] = fp;
+        this.items.push({ item: { ...it, sprite }, x0: it.x + fx0, y0: it.y + fy0, x1: it.x + fx1, y1: it.y + fy1 });
       }
     }
     for (const d of this.items) {
@@ -354,15 +364,15 @@ export class Renderer {
     // Live wall details: windows follow the sky, the board shows tasks, the door flashes.
     const someoneWaiting = [...world.people.values()].some((p) => p.st === "waiting");
     for (const it of layout.items) {
-      if (it.k === "window") this.drawWindow(it.y, day, dusk, visible);
+      if (it.k === "window") this.drawWindow(it.x, it.y, day, dusk, visible);
       else if (it.k === "board") {
         world.board.forEach((col, ci) => col.forEach((agent, i) => {
           const x = it.x + 0.1 + ci + (i % 3) * 0.29;
           const z = 50 - Math.floor(i / 3) * 8;
-          faceY(w, 0, x, x + 0.23, z, z + 6, (agent && world.people.get(agent)?.look.shirt) || "#f0c24a");
+          faceY(w, it.y, x, x + 0.23, z, z + 6, (agent && world.people.get(agent)?.look.shirt) || "#f0c24a");
         }));
       } else if (it.k === "door") {
-        faceY(w, 0, it.x + 0.55, it.x + 0.95, 52, 57, someoneWaiting && (this.anim * 2) % 2 < 1.3 ? "#ff5a3c" : "#6b4029");
+        faceY(w, it.y, it.x + 0.55, it.x + 0.95, 52, 57, someoneWaiting && (this.anim * 2) % 2 < 1.3 ? "#ff5a3c" : "#6b4029");
       }
     }
 
@@ -403,9 +413,17 @@ export class Renderer {
       this.drawOne(d);
     };
     for (const d of list) draw(d);
+    if (this.bulbs.length) this.drawBulbs(visible);
+    // A light over your office door: it flashes while someone needs your decision.
+    {
+      const [dx, dy] = layout.door;
+      const on = someoneWaiting && (this.anim * 2) % 2 < 1.3;
+      box(w, dx - 0.2, dy - 0.12, OFFICE_WALL_H, 0.4, 0.1, 4, on ? "#ffb09e" : "#7d8c99", on ? "#ff5a3c" : "#5d6b78", on ? "#c93f26" : "#4a5661");
+    }
 
     if (night > 0) this.applyNight(night, ox, oy, visible);
     this.updateParticles(dt, reduced, visible);
+    this.swingDoor(dt);
 
     if (this.zoom >= 1) {
       const now = world.now();
@@ -422,22 +440,120 @@ export class Renderer {
     this.drawLabels(ox, oy);
   }
 
-  private drawWindow(y: number, day: number, dusk: number, visible: (x: number, y: number, m: number) => boolean): void {
+  /** Christmas lights: the wire, then the bulbs, over everything else. */
+  private drawBulbs(visible: (x: number, y: number, m: number) => boolean): void {
     const w = this.sc;
-    const [sx, sy] = iso(0, y);
+    w.fillStyle = "rgba(40,48,40,.55)";
+    let prev: [number, number] | null = null;
+    let prevStrand = -2;
+    for (const b of this.bulbs) {
+      const [sx, sy] = iso(b.x, b.y, b.z);
+      if (prev && b.strand === prevStrand && b.strand >= 0 && (visible(sx, sy, 20) || visible(prev[0], prev[1], 20))) {
+        // A one-pixel wire between neighbouring bulbs.
+        const steps = Math.max(1, Math.round(Math.hypot(sx - prev[0], sy - prev[1])));
+        for (let k = 0; k < steps; k++) w.fillRect(Math.round(prev[0] + ((sx - prev[0]) * k) / steps), Math.round(prev[1] + ((sy - prev[1]) * k) / steps) - 1, 1, 1);
+      }
+      prev = [sx, sy];
+      prevStrand = b.strand;
+    }
+    this.bulbs.forEach((b, i) => {
+      const [sx, sy] = iso(b.x, b.y, b.z);
+      if (!visible(sx, sy, 4)) return;
+      w.fillStyle = lit(b, i, this.anim) ? BULB_COLOURS[b.colour] : "#5b5560";
+      w.fillRect(Math.round(sx) - 1, Math.round(sy), 2, 2);
+    });
+  }
+
+  private drawWindow(x: number, y: number, day: number, dusk: number, visible: (x: number, y: number, m: number) => boolean): void {
+    const w = this.sc;
+    const [sx, sy] = iso(x, y);
     if (!visible(sx, sy, 90)) return;
-    faceX(w, 0, y, y + 1.5, 27, 57, dusk > 0.1 ? mix([134, 120, 160], [240, 150, 90], dusk) : mix([32, 38, 74], [134, 201, 214], day));
-    faceX(w, 0, y, y + 1.5, 27, 38, dusk > 0.1 ? "#f0a860" : mix([52, 52, 96], [190, 226, 220], day));
+    faceX(w, x, y, y + 1.5, 27, 57, dusk > 0.1 ? mix([134, 120, 160], [240, 150, 90], dusk) : mix([32, 38, 74], [134, 201, 214], day));
+    faceX(w, x, y, y + 1.5, 27, 38, dusk > 0.1 ? "#f0a860" : mix([52, 52, 96], [190, 226, 220], day));
     for (let i = 0; i < 6; i++) {
       // Skyline; windows light up at night.
       const h = 4 + ((i * 5 + Math.floor(y * 3)) % 9);
-      faceX(w, 0, y + i * 0.25, y + i * 0.25 + 0.22, 27, 27 + h, mix([24, 26, 52], [88, 140, 146], day));
-      if (day < 0.4 && i % 2) faceX(w, 0, y + i * 0.25 + 0.06, y + i * 0.25 + 0.14, 27 + h - 4, 27 + h - 2, "#ffd35a");
+      faceX(w, x, y + i * 0.25, y + i * 0.25 + 0.22, 27, 27 + h, mix([24, 26, 52], [88, 140, 146], day));
+      if (day < 0.4 && i % 2) faceX(w, x, y + i * 0.25 + 0.06, y + i * 0.25 + 0.14, 27 + h - 4, 27 + h - 2, "#ffd35a");
     }
-    faceX(w, 0, y + 0.71, y + 0.79, 27, 57, "#7a4a30");
-    faceX(w, 0, y, y + 1.5, 42, 43.5, "#7a4a30");
-    faceX(w, 0, y - 0.15, y + 1.65, 24, 27, "#a96a42");
+    faceX(w, x, y + 0.71, y + 0.79, 27, 57, "#7a4a30");
+    faceX(w, x, y, y + 1.5, 42, 43.5, "#7a4a30");
+    faceX(w, x, y - 0.15, y + 1.65, 24, 27, "#a96a42");
     if (day > 0.3) top(w, 0.4, y + 0.2, 2.6, 1.4, 0, `rgba(255,226,150,${0.2 * day})`);
+    if (this.world.layout?.season === "christmas") {
+      // Snow on the sill, and flakes drifting past.
+      faceX(w, x, y, y + 1.5, 27, 29, "#fbfbff");
+      for (let i = 0; i < 5; i++) {
+        const fy = y + 0.1 + ((i * 0.31 + this.anim * 0.05) % 1.3);
+        const fz = 56 - ((i * 7.3 + this.anim * 6) % 26);
+        faceX(w, x, fy, fy + 0.05, fz, fz + 1, "#fbfbff");
+      }
+    }
+  }
+
+  /** How far open each door is: 0 shut, 1 wide open. */
+  private doorOpen = new Map<LayoutItem, number>();
+
+  /** Doors open for anyone in the doorway and swing shut after them. */
+  private swingDoor(dt: number): void {
+    for (const d of this.items) {
+      const it = d.item!;
+      if (it.k !== "officedoor" && it.k !== "serverdoor") continue;
+      const [cx, cy] = it.dir ? [it.x, it.y + 0.7] : [it.x + 0.7, it.y];
+      let near = false;
+      for (const p of this.world.people.values()) {
+        if (p.id === "office:owner") continue;
+        const [x, y] = this.world.position(p);
+        // In the doorway: close across the wall, anywhere along the door.
+        const [across, along] = it.dir ? [x - cx, y - cy] : [y - cy, x - cx];
+        if (Math.abs(across) < 0.75 && Math.abs(along) < 0.9) near = true;
+      }
+      this.doorOpen.set(it, clamp((this.doorOpen.get(it) ?? 0) + (near ? 3 : -2) * Math.min(dt, 0.1), 0, 1));
+    }
+  }
+
+  /**
+   * A door and its posts. Your office's is red (a wreath at Christmas), the
+   * server room's is steel with a warning stripe. In a wall along x it opens
+   * towards -y; along y (dir 1), hinged at its back end, towards -x.
+   */
+  private drawDoor(it: LayoutItem): void {
+    const w = this.sc;
+    const H = OFFICE_WALL_H;
+    const steel = it.k === "serverdoor";
+    const alongY = it.dir === 1;
+    // Along the wall (a), and the way it opens (n).
+    const [ax, ay] = alongY ? [0, 1] : [1, 0];
+    const [nx, ny] = alongY ? [-1, 0] : [0, -1];
+    const post = (u0: number, u1: number) =>
+      alongY
+        ? box(w, it.x - 0.16, it.y + u0, 0, 0.16, u1 - u0, H, "#a98a63", "#7a4a30", "#5f3826")
+        : box(w, it.x + u0, it.y - 0.16, 0, u1 - u0, 0.16, H, "#a98a63", "#7a4a30", "#5f3826");
+    const open = this.doorOpen.get(it) ?? 0;
+    const swing = 1 - (1 - open) ** 2;
+    const a = (swing * Math.PI) / 2;
+    const L = 1.2;
+    const hx = it.x + ax * 0.1 - (alongY ? 0.04 : 0);
+    const hy = it.y + ay * 0.1 - (alongY ? 0 : 0.04);
+    // The door's direction: along the wall when shut, out along n when open.
+    const dx = ax * Math.cos(a) + nx * Math.sin(a);
+    const dy = ay * Math.cos(a) + ny * Math.sin(a);
+    const at = (u: number, z: number) => iso(hx + dx * L * u, hy + dy * L * u, z);
+    const panel = (u0: number, u1: number, z0: number, z1: number, col: string) => fillPoly(w, [at(u0, z0), at(u1, z0), at(u1, z1), at(u0, z1)], col);
+    post(0, 0.1);
+    const [face, dark, glass] = steel ? ["#8d969e", "#6f7880", "#bfe3f0"] : ["#c93f26", "#a93420", "#f7d98a"];
+    panel(0, 1, 0, H - 1, swing > 0.5 ? dark : face);
+    panel(0.15, 0.85, 22, 36, glass);
+    panel(0.15, 0.85, 4, 17, dark);
+    panel(0.8, 0.9, 18, 21, steel ? "#d8dde1" : "#ffd35a");
+    if (steel) panel(0.1, 0.9, 18, 20, "#e0a83a");
+    else if (this.world.layout?.season === "christmas") {
+      panel(0.3, 0.7, 24, 37, "#2f6b45");
+      panel(0.4, 0.6, 27, 34, "#c93f26");
+    }
+    post(1.3, 1.4);
+    if (alongY) top(w, it.x - 0.16, it.y, 0.16, 1.4, H, "#a98a63");
+    else top(w, it.x, it.y - 0.16, 1.4, 0.16, H, "#a98a63");
   }
 
   private drawOne(d: Drawable): void {
@@ -460,13 +576,15 @@ export class Renderer {
         w.fillRect(p.px! - 8, p.py! - 1, 16, 2);
       }
       const blink = (this.anim + seed) % 4 < 0.14;
-      w.drawImage(personSprite(p.id, p.look, p.go ? p.vd! : p.dir, pose === "sofa" ? "sit" : pose, frame, blink, p.mug), p.px! - 17, p.py! - 42);
+      const extras = { carry: !!p.carry, santa: world.layout?.season === "christmas" && p.look.style !== "cap" };
+      w.drawImage(personSprite(p.id, p.look, p.go ? p.vd! : p.dir, pose === "sofa" ? "sit" : pose, frame, blink, p.mug, extras), p.px! - 17, p.py! - 42);
       return;
     }
     if (d.cat) {
       const c = d.cat;
       const variant = Number(c.id.slice(3)) || 0;
-      drawCat(w, d.px!, d.py! - (c.nap && !variant ? 4 : 0), c.go ? c.vd! : c.dir, c.nap && !c.go, Math.floor(this.anim * 8) % 2, variant);
+      if (c.kind === "dog") drawDog(w, d.px!, d.py! - (c.nap && !variant ? 4 : 0), c.go ? c.vd! : c.dir, c.nap && !c.go, Math.floor(this.anim * 8) % 2, variant);
+      else drawCat(w, d.px!, d.py! - (c.nap && !variant ? 4 : 0), c.go ? c.vd! : c.dir, c.nap && !c.go, Math.floor(this.anim * 8) % 2, variant);
       return;
     }
     const it = d.item!;
@@ -475,8 +593,18 @@ export class Renderer {
       const desk = owner ? deskSprite(owner.look.shirt, owner.look.shirt2, owner.level) : deskSprite(...EMPTY_DESK);
       w.drawImage(desk.img, d.px! + desk.x, d.py! + desk.y);
       if (!owner) return;
-      const stuff = deskTopSprite(owner.level, owner.look.shirt);
+      const christmas = world.layout?.season === "christmas";
+      const stuff = deskTopSprite(owner.level, owner.look.shirt, christmas);
       w.drawImage(stuff.img, d.px! + stuff.x, d.py! + stuff.y);
+      if (christmas && hasPerk(owner.level, "plant")) {
+        // The mini tree's own lights.
+        const [tx, ty] = iso(MINI_TREE.x, MINI_TREE.y, 0);
+        MINI_TREE.bulbs.forEach(([dx, dz], i) => {
+          if ((Math.floor(this.anim * 3 + i * 0.7) + i) % 3 === 0) return;
+          w.fillStyle = BULB_COLOURS[i % BULB_COLOURS.length];
+          w.fillRect(d.px! + tx + dx, d.py! + ty - dz, 2, 2);
+        });
+      }
       if (owner.st === "failed") {
         // Flashing red screen.
         w.translate(d.px!, d.py!);
@@ -491,7 +619,18 @@ export class Renderer {
       w.drawImage(chair.img, d.px! + chair.x, d.py! + chair.y);
       return;
     }
+    if (it.k === "officedoor" || it.k === "serverdoor") return this.drawDoor(it);
     if (it.sprite) w.drawImage(it.sprite.img, d.px! + it.sprite.x, d.py! + it.sprite.y);
+    if (it.k === "xmastree") {
+      // Twinkling lights on the tree.
+      const lights: Array<[number, number]> = [[-12, 9], [10, 11], [-6, 19], [9, 22], [-9, 28], [3, 27], [6, 36], [-5, 40], [1, 44]];
+      const colours = ["#ff5a3c", "#ffd35a", "#62d39a", "#6fb6ff"];
+      lights.forEach(([dx, dz], i) => {
+        if ((Math.floor(this.anim * 3 + i * 0.6) + i) % 3 === 0) return;
+        w.fillStyle = colours[i % 4];
+        w.fillRect(d.px! + dx, d.py! - dz, 2, 2);
+      });
+    }
     if (it.k === "rack") {
       w.translate(d.px!, d.py!);
       for (let row = 0; row < 5; row++) {
@@ -529,9 +668,19 @@ export class Renderer {
         if (!p) continue;
         if (p.pose === "type" && !p.path) glow(it.x - 0.3, it.y + 0.9, 20, 46, "140,225,220");
         if (hasPerk(p.level, "lamp") && p.st !== "paused") glow(it.x + 0.2, it.y + 0.2, 20, 34, "255,200,110");
+        // A mini Christmas tree on the desk glows too.
+        if (this.bulbs.length && hasPerk(p.level, "plant")) glow(it.x + MINI_TREE.x, it.y + MINI_TREE.y, 25, 26, "255,190,120");
       }
     }
-    glow(this.world.layout!.door[0], 0.1, 30, 46, "255,170,70");
+    const [dx, dy] = this.world.layout!.door;
+    glow(dx, dy, 30, 46, "255,170,70");
+    // Christmas lights glow once the light fades, and the tree most of all.
+    this.bulbs.forEach((b, i) => {
+      if (lit(b, i, this.anim)) glow(b.x, b.y, b.z, GLOW, BULB_GLOWS[b.colour]);
+    });
+    for (const d of this.items) {
+      if (d.item!.k === "xmastree") glow(d.item!.x, d.item!.y, 28, 70, "255,200,120");
+    }
     w.setTransform(1, 0, 0, 1, 0, 0);
     w.globalCompositeOperation = "multiply";
     w.drawImage(light, 0, 0);
@@ -597,6 +746,20 @@ export class Renderer {
         if (!pod.name) continue;
         const [x, y] = toScreen(...iso(pod.x + pod.w / 2, pod.y + pod.h));
         tag(pod.name, x, y + 4 * dpr, "rgba(56,36,29,.82)", "#fbeed3");
+      }
+      for (const room of layout.rooms ?? []) {
+        const [x, y] = toScreen(...iso(room.x + room.w / 2, room.y + room.h));
+        tag(room.name, x, y + 4 * dpr, "rgba(43,62,78,.86)", "#e9f1f6");
+      }
+      if (layout.study) {
+        const s = layout.study;
+        const [x, y] = toScreen(...iso(s.x + s.w / 2, s.y + s.h));
+        tag(s.name, x, y + 4 * dpr, "rgba(47,94,74,.9)", "#f3e3c2");
+      }
+      if (layout.servers) {
+        const s = layout.servers;
+        const [x, y] = toScreen(...iso(s.x + s.w / 2, s.y + s.h));
+        tag(s.name, x, y + 4 * dpr, "rgba(60,66,74,.9)", "#e6ebef");
       }
     }
     const names = zoom / dpr >= 2 || this.showNames;

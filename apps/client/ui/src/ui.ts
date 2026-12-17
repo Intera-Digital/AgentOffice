@@ -19,7 +19,8 @@ const GROUPS: Array<[string, PersonStatus[]]> = [
   ["In trouble", ["failed", "blocked"]],
   ["Working", ["working"]],
   ["Around the office", ["idle"]],
-  ["Paused", ["paused", "leaving"]],
+  ["Paused", ["paused"]],
+  ["Heading out", ["leaving"]],
 ];
 
 const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format((cents || 0) / 100);
@@ -85,7 +86,9 @@ export class Panel {
     this.dirty = false;
     this.lastRefresh = performance.now();
     const w = this.world;
-    const people = [...w.people.values()];
+    const everyone = [...w.people.values()];
+    // Agents only: the manager has their own spot, and visitors are just passing through.
+    const people = everyone.filter((p) => !p.kind);
     const count = (states: PersonStatus[]) => people.filter((p) => states.includes(p.st)).length;
     const waiting = count(["waiting"]);
 
@@ -116,7 +119,7 @@ export class Panel {
       note.textContent = `Lost touch with ${quiet.map((s) => s.name).join(", ")} ${this.ago(Math.max(...quiet.map((s) => s.lastSeen)))} ago.`;
     } else note.hidden = true;
 
-    this.renderList(people);
+    this.renderList(people, everyone.filter((p) => p.kind === "manager"));
 
     $("#feed").replaceChildren(
       ...w.feed.slice(0, 40).map((f) => {
@@ -128,17 +131,19 @@ export class Panel {
     this.renderCard();
   }
 
-  private renderList(people: Person[]): void {
+  private renderList(people: Person[], staff: Person[] = []): void {
     const q = this.search.toLowerCase();
     const list = $("#people");
     const children: HTMLElement[] = [];
     for (const [title, states] of GROUPS) {
       const members = people
-        .filter((p) => states.includes(p.st) && (!q || `${p.name} ${p.role} ${p.team} ${p.act} ${p.source}`.toLowerCase().includes(q)))
+        .filter((p) => states.includes(p.st) && (!q || `${p.name} ${p.role} ${p.persona ?? ""} ${p.team} ${p.act} ${p.source}`.toLowerCase().includes(q)))
         .sort((a, b) => a.name.localeCompare(b.name));
       if (!members.length) continue;
       children.push(this.heading(title, members.length), ...members.map((p) => this.row(p)));
     }
+    const desk = staff.filter((p) => !q || `${p.name} ${p.role} ${p.act}`.toLowerCase().includes(q));
+    if (desk.length) children.push(this.heading("Front desk", desk.length), ...desk.map((p) => this.row(p)));
     if (!children.length) {
       children.push(el("p", "none", people.length ? "Nobody matches that." : "Nobody works here yet."));
     }
@@ -212,10 +217,22 @@ export class Panel {
       dd.append(value);
       dl.append(el("dt", "", label), dd);
     };
+    if (p.kind) {
+      // The manager (or a visitor): no XP, tasks or spend.
+      const dl2 = el("dl");
+      dl2.append(el("dt", "", "Now"), el("dd", "", p.act));
+      if (p.traits.length) dl2.append(el("dt", "", "Personality"), el("dd", "", p.traits.join(". ")));
+      const close2 = el("button", "x", "×");
+      close2.setAttribute("aria-label", "Close");
+      close2.onclick = () => this.renderer.select(null);
+      card.replaceChildren(close2, el("h2", "", p.name), el("p", "role", p.role || "Visitor"), dl2);
+      return;
+    }
     row("Now", p.act);
     if (p.st === "blocked") row("Stuck on", p.task?.title);
     row("Using", p.tool);
     row("Error", p.error);
+    row("Persona", p.persona);
     row("Personality", p.traits.join(". "));
     row("Team", p.team);
     row("From", p.source);

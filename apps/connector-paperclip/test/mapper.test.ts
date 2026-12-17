@@ -87,7 +87,7 @@ test("finished and reassigned tasks become done and hand-off events, but not on 
 test("terminated agents leave", () => {
   const m = new PaperclipMapper("http://pc");
   m.update(snap({ agents: [agent("eng")] }));
-  assert.deepEqual(m.update(snap({ agents: [agent("eng", { status: "terminated" })] })), [{ type: "agent.bye", agent: "eng" }]);
+  assert.deepEqual(m.update(snap({ agents: [agent("eng", { status: "terminated" })] })), [{ type: "agent.bye", agent: "eng", gone: true }], "and free their desk");
 });
 
 test("a complete issue list drops open issues that are gone", () => {

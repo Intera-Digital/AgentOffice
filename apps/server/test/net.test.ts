@@ -21,7 +21,7 @@ before(async () => {
   writeFileSync(join(dir, "office.yaml"), "clients:\n  password: open sesame\nconnectors:\n  tokens: [send]\n");
   const store = new ConfigStore(join(dir, "office.yaml"));
   store.load();
-  const office = new Office({ name: "Net", timezone: "UTC", speed: 2, cats: false });
+  const office = new Office({ name: "Net", timezone: "UTC", speed: 2, pet: "none" });
   http = createHttpServer({ hub: new Hub(store, office, quiet), office, log: quiet, now: () => Date.now() / 1000 });
   await new Promise<void>((ok) => http.server.listen(0, "127.0.0.1", ok));
   base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;

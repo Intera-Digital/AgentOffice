@@ -113,8 +113,9 @@ export class OfficeConnector {
     this.send({ type: "task.handoff", agent, to, task });
   }
 
-  bye(agent: string): void {
-    this.send({ type: "agent.bye", agent });
+  /** The agent leaves. Their desk is kept for them, unless they're `gone` for good. */
+  bye(agent: string, gone = false): void {
+    this.send({ type: "agent.bye", agent, ...(gone ? { gone: true } : {}) });
   }
 
   /** Send queued events now. Resolves false if the server could not be reached. */

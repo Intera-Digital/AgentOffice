@@ -14,8 +14,15 @@ export function clearPeopleCache(): void {
  * A 34×48 sprite with its feet at (17, 42), outlined in ink.
  * dir: 0 = +x, 1 = +y, 2 = −x, 3 = −y. Directions 2 and 3 show their back.
  */
-export function personSprite(id: string, look: Look, dir: number, pose: Pose, frame: number, blink: boolean, mug: boolean): HTMLCanvasElement {
-  const key = `${id}|${dir}|${pose}|${frame}|${blink}|${mug}`;
+export interface Extras {
+  /** Carrying a parcel in both arms. */
+  carry?: boolean;
+  /** Seasonal headwear. */
+  santa?: boolean;
+}
+
+export function personSprite(id: string, look: Look, dir: number, pose: Pose, frame: number, blink: boolean, mug: boolean, extras: Extras = {}): HTMLCanvasElement {
+  const key = `${id}|${dir}|${pose}|${frame}|${blink}|${mug}|${extras.carry ? 1 : 0}${extras.santa ? 1 : 0}`;
   const hit = people.get(key);
   if (hit) return hit;
   if (people.size > 6000) people.clear();
@@ -140,6 +147,13 @@ export function personSprite(id: string, look: Look, dir: number, pose: Pose, fr
       px(-5, m - 1, 10, 1, L.skin); px(-3, m, 3, 1, "#fff5e2");
       if (back) px(-6, m + 5, 12, 4, hair); else px(-6, m + 4, 2, 4, hair);
   }
+  if (extras.santa) {
+    px(-7, m - 4, 14, 5, "#c93f26");
+    px(-5, m - 7, 10, 3, "#c93f26");
+    px(-2, m - 9, 7, 2, "#a93420");
+    px(4, m - 10, 4, 4, "#fff");
+    px(-8, m, 16, 3, "#fff");
+  }
   if (L.glasses && !back) {
     for (const x of [-2, 2]) {
       px(x, m + 4, 4, 1, INK);
@@ -147,6 +161,15 @@ export function personSprite(id: string, look: Look, dir: number, pose: Pose, fr
       px(x, m + 4, 1, 5, INK);
     }
     px(6, m + 4, 1, 5, INK);
+  }
+
+  // A parcel held out in front.
+  if (extras.carry && !back) {
+    px(-5, body + 1, 12, 9, "#c8955a");
+    px(-5, body + 1, 12, 2, "#e0b47a");
+    px(0, body + 1, 2, 9, "#e8d3a6");
+    px(-7, body + 4, 3, 3, L.skin);
+    px(6, body + 4, 3, 3, L.skin);
   }
 
   // One-pixel ink outline.
@@ -183,8 +206,32 @@ export function drawCat(c: Ctx, x: number, y: number, dir: number, napping: bool
   px(-7, -12, 2, 6, coat);
 }
 
+const DOG_COATS = [["#b9844e", "#8f5f33", "#f3e3c2"], ["#3a3238", "#2a2329", "#d9c9b0"], ["#e9e0d2", "#c4b8a6", "#8a5a2b"], ["#7a5636", "#5b3e26", "#e9e0d2"]];
+
+/** A small, scruffy office dog. Same feet-at-(x, y) anchor as the cat. */
+export function drawDog(c: Ctx, x: number, y: number, dir: number, napping: boolean, frame: number, variant: number): void {
+  const flip = dir === 1 || dir === 2;
+  const px = (dx: number, dy: number, w: number, h: number, colour: string) => {
+    c.fillStyle = colour;
+    c.fillRect(x + (flip ? -dx - w : dx), y + dy, w, h);
+  };
+  const [coat, dark, patch] = DOG_COATS[variant % DOG_COATS.length];
+  if (napping) {
+    px(-8, -6, 15, 6, coat); px(-6, -7, 10, 1, coat); px(4, -8, 6, 5, coat);
+    px(4, -8, 2, 4, dark); px(8, -6, 1, 1, "#1f1b22"); px(-8, -1, 13, 1, dark); px(-1, -5, 4, 3, patch);
+    return;
+  }
+  px(-7, -9, 13, 6, coat);
+  px(-1, -8, 5, 4, patch);
+  px(-6, -3, 2, 3 - frame, dark); px(-3, -3, 2, 3 + frame - 1, dark); px(1, -3, 2, 3 - frame, dark); px(4, -3, 2, 2 + frame, dark);
+  px(4, -14, 7, 7, coat); px(9, -11, 3, 3, patch); px(11, -11, 1, 1, "#1f1b22");
+  px(4, -14, 2, 6, dark);
+  px(7, -12, 1, 1, "#1f1b22");
+  px(-9, -13 + frame, 2, 5, coat); px(-10, -14 + frame, 2, 2, coat);
+}
+
 /** Icon bitmaps: colour, then rows where # is a pixel. */
-const ICONS: Record<Icon, string[]> = {
+const ICONS: Partial<Record<Icon, string[]>> = {
   bang: ["#c93f26", ".##.", ".##.", ".##.", "....", ".##."],
   ask: ["#c93f26", ".##.", "#..#", "..#.", "....", "..#."],
   tick: ["#2f7d4a", "....#", "...##", "#.##.", "###..", ".#..."],
@@ -196,12 +243,141 @@ const ICONS: Record<Icon, string[]> = {
   note: ["#b9671b", "#####", "#...#", "#.###", "#...#", "#####"],
   pause: ["#74564a", "##.##", "##.##", "##.##", "##.##"],
   star: ["#cc9b2b", "..#..", "#####", ".###.", "##.##"],
+  alert: ["#d97a1a", "##", "##", "##", "..", "##"],
+  drop: ["#3b8fc2", "..#..", ".###.", "#####", "#####", ".###."],
 };
 
-/** A small speech-bubble icon with its tail at (x, y). */
+/**
+ * Persona emotes: bigger, multi-coloured pictures. Each letter is a colour
+ * from the palette; "." is clear.
+ */
+const PALETTE: Record<string, string> = {
+  k: "#38241d", w: "#ffffff", y: "#f0c24a", Y: "#ffe08a", o: "#e08a2e", r: "#c93f26", g: "#4b9a62", G: "#2f6b45",
+  b: "#3b8fc2", B: "#25618a", p: "#8c6bb1", s: "#a9a3a0", S: "#74706e", t: "#39696b", c: "#9fe0dd", n: "#a96a42",
+};
+const EMOTES: Partial<Record<Icon, string[]>> = {
+  idea: [
+    "..yyy..",
+    ".yYYyy.",
+    "yYwYyyy",
+    "yYYyyyy",
+    ".yyyyy.",
+    "..yyy..",
+    "..SsS..",
+    "..sSs..",
+    "...S...",
+  ],
+  code: [
+    "...t...tt...",
+    "..t....t.t..",
+    ".t....t...t.",
+    "t.....t....t",
+    ".t...t....t.",
+    "..t..t...t..",
+    "...tt...t...",
+  ],
+  gear: [
+    "...S...",
+    ".SSsSS.",
+    ".Ss.sS.",
+    "Ss...sS",
+    ".Ss.sS.",
+    ".SSsSS.",
+    "...S...",
+  ],
+  pen: [
+    ".....rr",
+    "....ory",
+    "...yyy.",
+    "..yyy..",
+    ".yyy...",
+    "nyy....",
+    "kn.....",
+  ],
+  chart: [
+    "k.......",
+    "k.....g.",
+    "k...b.g.",
+    "k...b.g.",
+    "k.r.b.g.",
+    "k.r.b.g.",
+    "kkkkkkkk",
+  ],
+  clipboard: [
+    "..sSs..",
+    "nnSSSnn",
+    "nwwwwwn",
+    "nwSSSwn",
+    "nwwwwwn",
+    "nwSSwwn",
+    "nwwwgwn",
+    "nwwgwwn",
+    "nnnnnnn",
+  ],
+  bug: [
+    "k.....k",
+    ".k.k.k.",
+    "..kkk..",
+    "krrkrrk",
+    ".rrkrr.",
+    "krkkkrk",
+    ".rrkrr.",
+    "..rrr..",
+  ],
+  flask: [
+    "..sss..",
+    "...s...",
+    "...s...",
+    "..scs..",
+    ".sgggs.",
+    "sgGggGs",
+    "sggggGs",
+    ".sssss.",
+  ],
+  palette: [
+    ".nnnnn.",
+    "nrnnybn",
+    "nnnnnnn",
+    "ngn....",
+    "nnnn...",
+    ".nnnnn.",
+  ],
+  search: [
+    ".kkk...",
+    "kcccK..",
+    "kcwck..",
+    "kccck..",
+    ".kkkk..",
+    "....kk.",
+    ".....kk",
+  ],
+};
+
 export function drawIcon(c: Ctx, x: number, y: number, icon: Icon): void {
-  const [colour, ...rows] = ICONS[icon] ?? ICONS.dots;
-  const alert = icon === "bang" || icon === "ask";
+  const emote = EMOTES[icon];
+  if (emote) {
+    // A bigger bubble, sized to the picture.
+    const w = emote[0].length;
+    const h = emote.length;
+    const bw = w + 6;
+    const bh = h + 5;
+    const left = x - Math.ceil(bw / 2);
+    c.fillStyle = INK;
+    c.fillRect(left, y - bh - 1, bw, bh + 1);
+    c.fillRect(x - 1, y, 3, 2);
+    c.fillStyle = "#fff";
+    c.fillRect(left + 1, y - bh, bw - 2, bh - 1);
+    c.fillRect(x, y - 1, 1, 2);
+    emote.forEach((row, r) => [...row].forEach((ch, col) => {
+      const colour = PALETTE[ch];
+      if (!colour) return;
+      c.fillStyle = colour;
+      c.fillRect(left + 3 + col, y - bh + 2 + r, 1, 1);
+    }));
+    return;
+  }
+  const [colour, ...rows] = ICONS[icon] ?? ICONS.dots!;
+  const alert = icon === "bang" || icon === "ask" || icon === "alert";
   c.fillStyle = INK;
   c.fillRect(x - 7, y - 13, 14, 13);
   c.fillRect(x - 1, y, 3, 2);

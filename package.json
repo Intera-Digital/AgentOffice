@@ -9,7 +9,9 @@
     "apps/server",
     "apps/client",
     "apps/connector-dummy",
-    "apps/connector-paperclip"
+    "apps/connector-paperclip",
+    "apps/connector-claude-code",
+    "apps/connector-github"
   ],
   "engines": {
     "node": ">=23.6"
@@ -24,7 +26,9 @@
     "dummy": "npm start -w @agent-office/connector-dummy --",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --disable-warning=ExperimentalWarning --test apps/*/test/*.test.ts",
-    "paperclip": "npm start -w @agent-office/connector-paperclip --"
+    "paperclip": "npm start -w @agent-office/connector-paperclip --",
+    "claude": "npm start -w @agent-office/connector-claude-code --",
+    "github": "npm start -w @agent-office/connector-github --"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

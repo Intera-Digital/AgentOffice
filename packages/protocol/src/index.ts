@@ -109,10 +109,21 @@ export interface HelloEvent {
   agent: string;
   name?: string;
   role?: string;
+  /**
+   * What kind of worker this is (coder, writer, analyst, tester, designer,
+   * researcher, ops, lead, generalist, or one defined in office.yaml). Sets
+   * their chatter and emotes. Taken from the role when not given.
+   */
+  persona?: string;
   team?: string;
   /** Another agent id from the same source. */
   reportsTo?: string;
   url?: string;
+  /**
+   * A one-off agent, such as a CI runner that does a single job and is thrown
+   * away: it isn't written to office.yaml, and its desk is freed when it leaves.
+   */
+  temporary?: boolean;
 }
 
 /** The agent's current state. Replaces the previous status entirely. */
@@ -120,6 +131,12 @@ export interface StatusEvent {
   type: "agent.status";
   agent: string;
   state: AgentState;
+  /**
+   * Agents (ids from the same source) this one is working with right now, e.g.
+   * a subagent and the session that started it. Working together sends them
+   * to a meeting room. Agents working on the same task meet anyway.
+   */
+  with?: string[];
   task?: TaskRef;
   /** Tool currently in use, e.g. "Bash". */
   tool?: string;
@@ -160,6 +177,11 @@ export interface HandoffEvent {
 export interface ByeEvent {
   type: "agent.bye";
   agent: string;
+  /**
+   * Gone for good (deleted, terminated): free their desk. Without it they've
+   * only stepped out (the connector stopped, say) and their desk waits for them.
+   */
+  gone?: boolean;
 }
 
 export type ConnectorEvent = HelloEvent | StatusEvent | SayEvent | TaskDoneEvent | HandoffEvent | ByeEvent;
@@ -206,7 +228,10 @@ export type HairStyle = "bun" | "beanie" | "fluff" | "bob" | "short" | "long" | 
 export type Pose = "stand" | "walk" | "sit" | "type" | "sofa" | "nap";
 
 export type Icon =
-  | "bang" | "ask" | "tick" | "zzz" | "heart" | "dots" | "cup" | "book" | "note" | "pause" | "star";
+  | "bang" | "ask" | "tick" | "zzz" | "heart" | "dots" | "cup" | "book" | "note" | "pause" | "star"
+  | "alert" | "drop"
+  // Persona emotes.
+  | "idea" | "code" | "gear" | "pen" | "chart" | "clipboard" | "bug" | "flask" | "palette" | "search";
 
 /** Status as shown in the office (adds "leaving" to AgentState). */
 export type PersonStatus = AgentState | "leaving";
@@ -215,6 +240,14 @@ export type Point = [number, number];
 
 export interface PersonView {
   id: string;
+  /** Not an agent: the office manager, or a visitor (courier, guest) passing through. */
+  kind?: "manager" | "visitor" | "owner";
+  /** The persona's name, for the card ("Writer"). */
+  persona?: string;
+  /** Walking speed multiplier (rushing back to work is faster). Default 1. */
+  pace?: number;
+  /** Carrying a parcel. */
+  carry?: boolean;
   name: string;
   source: string;
   role: string;
@@ -253,6 +286,8 @@ export interface PersonView {
 
 export interface CatView {
   id: string;
+  /** Office pets are cats unless they say otherwise. */
+  kind?: "cat" | "dog";
   x: number;
   y: number;
   path: Point[] | null;
@@ -263,7 +298,28 @@ export interface CatView {
 
 export type ItemKind =
   | "desk" | "coffee" | "board" | "door" | "lift" | "rack" | "plant"
-  | "shelf" | "window" | "sofa" | "lamp" | "catbed";
+  | "shelf" | "window" | "sofa" | "lamp" | "catbed"
+  | "mtable" | "mchair" | "screen" | "glass"
+  | "reception" | "cooler" | "xmastree" | "pumpkins"
+  // Solid wall sections (dir and len, like glass); your office's red door, and
+  // the server room's door. A door stands in a wall along x and opens towards
+  // -y, or with dir 1 along y, opening towards -x.
+  | "wall" | "officedoor" | "serverdoor";
+
+/**
+ * A stretch of floor: the main room, or a room built on outside it (your
+ * office, a meeting room, the server room).
+ */
+export interface AreaView {
+  kind: "hall" | "study" | "meeting" | "server";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Seasonal dressing, chosen by the server from the date in the office's time zone. */
+export type Season = "christmas" | "halloween" | "valentine";
 
 export interface LayoutItem {
   k: ItemKind;
@@ -271,6 +327,25 @@ export interface LayoutItem {
   y: number;
   /** For desks: who sits there. */
   agent?: string | null;
+  /**
+   * For meeting chairs: which way the sitter faces (0 = +x, 2 = −x).
+   * For glass panels: 0 runs along x, 1 runs along y.
+   */
+  dir?: number;
+  /** For glass panels: length in tiles (at most 1). */
+  len?: number;
+  /** For wall sections: cut away at knee height rather than head height (the server room's). */
+  low?: boolean;
+}
+
+/** A glass-walled meeting room in the meeting wing, beside the main office. */
+export interface RoomView {
+  key: string;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface PodView {
@@ -287,10 +362,27 @@ export interface LayoutView {
   D: number;
   items: LayoutItem[];
   pods: PodView[];
+  /** Absent from servers before meeting rooms. */
+  rooms?: RoomView[];
+  /** Seasonal decorations to draw, if any. */
+  season?: Season;
+  /** Your office, built on outside the main room's left wall. Absent from older servers. */
+  study?: RoomView;
+  /** The server room, by the lift. */
+  servers?: RoomView;
+  /**
+   * The floor: the main room and the rooms built on round it. W and D are the
+   * whole plan's size; anything outside these areas is outdoors. Older
+   * servers send none: then the main room is all of W × D.
+   */
+  areas?: AreaView[];
+  /** The tall outer walls, at the back and left of the plan: segments [x0, y0, x1, y1], each along x or y. */
+  walls?: Array<[number, number, number, number]>;
+  /** Your office door, where agents queue for your decisions. */
   door: Point;
 }
 
-export type FeedType = "hired" | "left" | "finished" | "failed" | "done" | "handoff" | "started" | "waiting" | "blocked" | "level";
+export type FeedType = "hired" | "left" | "finished" | "failed" | "done" | "handoff" | "started" | "waiting" | "blocked" | "level" | "meeting" | "visitor";
 
 export interface FeedItem {
   id: number;

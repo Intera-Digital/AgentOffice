@@ -127,7 +127,7 @@ export class World {
       p.go = false;
       return [p.x, p.y];
     }
-    let d = Math.max(0, (this.now() - p.t0) * this.speed);
+    let d = Math.max(0, (this.now() - p.t0) * this.speed * ("pace" in p ? p.pace ?? 1 : 1));
     p.go = true;
     for (let i = 1; i < p.path.length; i++) {
       const [x0, y0] = p.path[i - 1];

@@ -2,9 +2,10 @@
  * The shape of office.yaml, its validation, and the generator that fills in a
  * look and personality for agents the server has never seen before.
  */
-import type { HairStyle, Look } from "@agent-office/protocol";
+import type { HairStyle, Look, Season } from "@agent-office/protocol";
 import { CLOTHES, HAIR, HAIR_STYLES, PANTS, SKIN, isHex, resolvePair, shade } from "../appearance/palette.ts";
 import { ACTIVITIES, TRAITS, type Activity } from "../appearance/personality.ts";
+import { EMOTES, mergePersonas, personaForRole, type Emote, type PersonaConfig } from "../appearance/personas.ts";
 import { seededRandom } from "../util/random.ts";
 
 export interface LookConfig {
@@ -31,6 +32,8 @@ export interface AgentConfig {
   team?: string;
   /** Leads sit at the head of their team's pod and get asked for help. */
   lead?: boolean;
+  /** coder, writer, analyst, tester, designer, researcher, ops, lead, generalist, or one under `personas`. */
+  persona?: string;
   /** Full key (source:id) of the agent this one asks for help. */
   reportsTo?: string;
   traits?: string[];
@@ -43,6 +46,24 @@ export interface AgentConfig {
   firstSeen?: string;
 }
 
+/** Who runs the front desk. Generated on first start; edit freely. */
+export interface ManagerConfig {
+  name: string;
+  traits?: string[];
+  lines?: string[];
+  look?: LookConfig;
+}
+
+/** You, at your desk in the corner office. */
+export interface OwnerConfig {
+  name: string;
+  look?: LookConfig;
+}
+
+export type PetKind = "cat" | "dog" | "both" | "none";
+export const PET_KINDS: readonly PetKind[] = ["cat", "dog", "both", "none"];
+export const SEASONS: readonly Season[] = ["christmas", "halloween", "valentine"];
+
 export interface OfficeConfig {
   office: {
     name: string;
@@ -50,8 +71,16 @@ export interface OfficeConfig {
     timezone?: string;
     /** Walking speed in tiles per second. */
     speed: number;
-    /** Cats appear at one per 25 agents (max 6). Set false to keep it cat-free. */
-    cats: boolean;
+    /** Office pets, one per 25 agents (max 6): cat, dog, both or none. */
+    pet: PetKind;
+    /** Average minutes between visitors (a courier or a guest). 0 = none. */
+    visitors: number;
+    /** Seasonal decorations: true follows the calendar, false turns them off, or name a season to force it. */
+    seasonal: boolean | Season;
+    /** The office manager at reception. false = no manager. Generated on first start. */
+    manager?: ManagerConfig | false;
+    /** You, in your office. Generated on first start. */
+    owner?: OwnerConfig;
   };
   server: {
     host: string;
@@ -73,15 +102,18 @@ export interface OfficeConfig {
     /** Seconds without contact before a source's agents leave. 0 = never. */
     presenceTimeout: number;
   };
+  /** Changes to the built-in personas, and new ones. */
+  personas: Record<string, PersonaConfig>;
   /** Keyed by "source:agentId". */
   agents: Record<string, AgentConfig>;
 }
 
 export const DEFAULT_CONFIG: OfficeConfig = {
-  office: { name: "Agent Office", speed: 1.9, cats: true },
+  office: { name: "Agent Office", speed: 1.9, pet: "cat", visitors: 10, seasonal: true },
   server: { host: "127.0.0.1", port: 4300, stateFile: "office.state.json" },
   clients: {},
   connectors: { tokens: [], autoRegister: true, presenceTimeout: 90 },
+  personas: {},
   agents: {},
 };
 
@@ -113,7 +145,12 @@ export function normaliseConfig(raw: unknown, warn: (msg: string) => void = () =
       name: str(office.name, DEFAULT_CONFIG.office.name),
       timezone: typeof office.timezone === "string" ? office.timezone : undefined,
       speed: num(office.speed, DEFAULT_CONFIG.office.speed, 0.1),
-      cats: office.cats !== false,
+      // `cats: false` is how older files turned pets off.
+      pet: PET_KINDS.includes(office.pet as PetKind) ? (office.pet as PetKind) : office.cats === false ? "none" : "cat",
+      visitors: office.visitors === false ? 0 : num(office.visitors, DEFAULT_CONFIG.office.visitors),
+      seasonal: office.seasonal === false ? false : SEASONS.includes(office.seasonal as Season) ? (office.seasonal as Season) : true,
+      ...(office.manager === false ? { manager: false as const } : isObj(office.manager) ? { manager: normaliseManager(office.manager, warn) } : {}),
+      ...(isObj(office.owner) ? { owner: normaliseOwner(office.owner, warn) } : {}),
     },
     server: {
       host: str(server.host, DEFAULT_CONFIG.server.host),
@@ -127,10 +164,15 @@ export function normaliseConfig(raw: unknown, warn: (msg: string) => void = () =
       autoRegister: connectors.autoRegister !== false,
       presenceTimeout: num(connectors.presenceTimeout, DEFAULT_CONFIG.connectors.presenceTimeout),
     },
+    personas: normalisePersonas(raw.personas, warn),
     agents: {},
   };
 
   if (Array.isArray(clients.tokens)) warn("clients.tokens is no longer used; set clients.password instead");
+  if (office.pet != null && !PET_KINDS.includes(office.pet as PetKind)) warn(`office.pet should be one of ${PET_KINDS.join(", ")}`);
+  if (typeof office.seasonal === "string" && !SEASONS.includes(office.seasonal as Season)) {
+    warn(`office.seasonal should be true, false or one of ${SEASONS.join(", ")}`);
+  }
   if (tls && !cfg.server.tls) warn("server.tls needs both cert and key paths; serving plain HTTP");
 
   if (cfg.office.timezone) {
@@ -142,6 +184,7 @@ export function normaliseConfig(raw: unknown, warn: (msg: string) => void = () =
     }
   }
 
+  const known = new Set(mergePersonas(cfg.personas).keys());
   const agents = raw.agents == null ? {} : raw.agents;
   if (!isObj(agents)) throw new ConfigError("agents must be a mapping of \"source:id\" to agent settings");
   for (const [key, value] of Object.entries(agents)) {
@@ -150,8 +193,59 @@ export function normaliseConfig(raw: unknown, warn: (msg: string) => void = () =
       continue;
     }
     cfg.agents[key] = normaliseAgent(key, value, warn);
+    const persona = cfg.agents[key].persona;
+    if (persona && !known.has(persona)) {
+      warn(`agents.${key}.persona: "${persona}" isn't a persona (use ${[...known].join(", ")}, or add it under personas)`);
+      delete cfg.agents[key].persona;
+    }
   }
   return cfg;
+}
+
+function normalisePersonas(raw: unknown, warn: (msg: string) => void): Record<string, PersonaConfig> {
+  if (raw == null) return {};
+  if (!isObj(raw)) {
+    warn("personas must be a mapping of persona name to settings");
+    return {};
+  }
+  const out: Record<string, PersonaConfig> = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (!isObj(value)) {
+      warn(`personas.${id} is not a mapping; skipped`);
+      continue;
+    }
+    const p: PersonaConfig = {};
+    if (typeof value.label === "string") p.label = value.label;
+    for (const f of ["work", "chat", "done", "stuck"] as const) if (Array.isArray(value[f])) p[f] = (value[f] as unknown[]).map(String);
+    if (Array.isArray(value.emotes)) {
+      p.emotes = value.emotes.map(String);
+      for (const e of p.emotes) if (!EMOTES.includes(e as Emote)) warn(`personas.${id}.emotes: "${e}" isn't an emote (use ${EMOTES.join(", ")})`);
+    }
+    if (typeof value.match === "string") {
+      try {
+        new RegExp(value.match, "i");
+        p.match = value.match;
+      } catch {
+        warn(`personas.${id}.match is not a valid regular expression`);
+      }
+    }
+    out[id] = p;
+  }
+  return out;
+}
+
+function normaliseOwner(m: Record<string, unknown>, warn: (msg: string) => void): OwnerConfig {
+  const out: OwnerConfig = { name: typeof m.name === "string" && m.name.trim() ? m.name : "You" };
+  if (isObj(m.look)) out.look = normaliseLook(m.look, "office.owner.look", warn);
+  return out;
+}
+
+function normaliseManager(m: Record<string, unknown>, warn: (msg: string) => void): ManagerConfig {
+  const out: ManagerConfig = { name: typeof m.name === "string" && m.name.trim() ? m.name : "Office manager" };
+  if (Array.isArray(m.traits)) out.traits = m.traits.map(String);
+  if (Array.isArray(m.lines)) out.lines = m.lines.map(String);
+  if (isObj(m.look)) out.look = normaliseLook(m.look, "office.manager.look", warn);
+  return out;
 }
 
 function normaliseAgent(key: string, a: Record<string, unknown>, warn: (msg: string) => void): AgentConfig {
@@ -162,7 +256,7 @@ function normaliseAgent(key: string, a: Record<string, unknown>, warn: (msg: str
     name: typeof a.name === "string" && a.name.trim() ? a.name : sep > 0 ? key.slice(sep + 1) : key,
     source,
   };
-  for (const f of ["role", "team", "reportsTo", "firstSeen"] as const) if (typeof a[f] === "string") out[f] = a[f] as string;
+  for (const f of ["role", "team", "reportsTo", "firstSeen", "persona"] as const) if (typeof a[f] === "string") out[f] = a[f] as string;
   if (a.lead === true) out.lead = true;
   if (a.hidden === true) out.hidden = true;
   if (Array.isArray(a.traits)) {
@@ -212,7 +306,7 @@ function normaliseLook(l: Record<string, unknown>, at: string, warn: (msg: strin
  * YAML when an agent first appears, so it stays the same even if this
  * generator changes later.
  */
-export function generateAgent(key: string, details: { name?: string; role?: string; team?: string; source: string }): AgentConfig {
+export function generateAgent(key: string, details: { name?: string; role?: string; team?: string; source: string; persona?: string; personas?: Record<string, PersonaConfig> }): AgentConfig {
   const rand = seededRandom(key);
   const pick = <T>(list: readonly T[]): T => list[Math.floor(rand() * list.length)];
   const hairStyle = pick(HAIR_STYLES);
@@ -237,10 +331,31 @@ export function generateAgent(key: string, details: { name?: string; role?: stri
   };
   if (details.role) agent.role = details.role;
   if (details.team) agent.team = details.team;
+  const personas = mergePersonas(details.personas);
+  agent.persona = details.persona && personas.has(details.persona) ? details.persona : personaForRole(details.role, personas);
   agent.traits = [first, second];
   agent.look = look;
   agent.firstSeen = new Date().toISOString();
   return agent;
+}
+
+const MANAGER_NAMES = ["Pat", "Morgan", "Rosa", "Dev", "Imogen", "Hal", "Bea", "Tomasz", "Yemi", "Greta", "Lou", "Sunil"];
+
+/** A new office manager: a random name and look, written into the YAML on first start. */
+export function generateManager(seed = `${Date.now()}-${Math.random()}`): ManagerConfig {
+  const rand = seededRandom(`manager:${seed}`);
+  const base = generateAgent(`office:manager:${seed}`, { source: "office" });
+  return {
+    name: MANAGER_NAMES[Math.floor(rand() * MANAGER_NAMES.length)],
+    traits: base.traits,
+    look: { ...base.look, shirt: ["cream", "charcoal", "teal", "purple"][Math.floor(rand() * 4)] },
+  };
+}
+
+/** You: a look of your own, written into the YAML on first start so you can change it. */
+export function generateOwner(seed = `${Date.now()}-${Math.random()}`): OwnerConfig {
+  const base = generateAgent(`office:owner:${seed}`, { source: "office" });
+  return { name: "You", look: base.look };
 }
 
 /** Turn a look from the YAML (names, partial) into the client's resolved colours. */

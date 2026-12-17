@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Document, isMap, parseDocument } from "yaml";
-import { ConfigError, normaliseConfig, type AgentConfig, type OfficeConfig } from "./schema.ts";
+import { ConfigError, generateManager, generateOwner, normaliseConfig, type AgentConfig, type OfficeConfig } from "./schema.ts";
 
 const STARTER = `# Agent Office configuration.
 #
@@ -18,7 +18,15 @@ office:
   name: Agent Office
   # timezone: Europe/London   # clock and daylight; defaults to the server's
   speed: 1.9                  # walking speed, tiles per second
-  cats: true
+  pet: cat                    # cat, dog, both or none
+  visitors: 10                # a courier or guest about every 10 minutes; 0 = none
+  seasonal: true              # decorations by the calendar; false, or christmas / halloween / valentine to force one
+  # manager:                  # who runs reception; generated on first start, false for nobody
+  #   name: Pat
+  #   look: { ... }           # same as an agent's look
+  # owner:                    # you, at your desk in the corner office; generated on first start
+  #   name: You
+  #   look: { ... }
 
 server:
   host: 127.0.0.1             # 0.0.0.0 to accept clients and connectors from other machines
@@ -36,6 +44,22 @@ connectors:
   autoRegister: true          # add new agents to this file
   presenceTimeout: 90         # seconds of silence before a source's agents leave
 
+# Personas set what kind of worker an agent is: what they say around the office
+# and the emotes over their heads. Built in: coder, writer, analyst, tester,
+# designer, researcher, ops, lead, generalist. New agents get one from their
+# role. Change a built-in or add your own here:
+#
+#   personas:
+#     sales:
+#       label: Sales
+#       match: "sales|account exec"   # roles that get it (regular expression)
+#       work: ["Following up.", "Updating the CRM."]
+#       chat: ["Big call this afternoon."]
+#       done: ["Closed it!"]
+#       stuck: ["They've gone quiet."]
+#       emotes: [chart, note]         # idea code gear pen book chart clipboard bug flask palette search note cup heart star
+personas: {}
+
 # Keyed by "source:agentId".
 #
 #   dummy:ada:
@@ -44,6 +68,7 @@ connectors:
 #     role: Backend engineer
 #     team: Platform          # shared pod of desks; defaults to the source
 #     lead: true              # sits at the head of the pod, gets asked for help
+#     persona: coder          # see personas above
 #     reportsTo: dummy:mara   # who this agent asks when blocked
 #     traits: [Coffee addict, Daydreamer]
 #     likes: { coffee: 5, nap: 0 }
@@ -94,6 +119,25 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
     }
     const text = readFileSync(this.path, "utf8");
     this.apply(text);
+    if (this.config.office.manager === undefined) {
+      const manager = generateManager();
+      this.config.office.manager = manager;
+      this.doc.setIn(["office", "manager"], this.doc.createNode(manager));
+      const look = this.doc.getIn(["office", "manager", "look"]) as { flow?: boolean } | undefined;
+      if (look) look.flow = true;
+      const traits = this.doc.getIn(["office", "manager", "traits"]) as { flow?: boolean } | undefined;
+      if (traits) traits.flow = true;
+      this.writeNow();
+      this.emit("warning", `Hired ${manager.name} to run reception (office.manager in ${this.path})`);
+    }
+    if (!this.config.office.owner) {
+      const owner = generateOwner();
+      this.config.office.owner = owner;
+      this.doc.setIn(["office", "owner"], this.doc.createNode(owner));
+      const look = this.doc.getIn(["office", "owner", "look"]) as { flow?: boolean } | undefined;
+      if (look) look.flow = true;
+      this.writeNow();
+    }
     return this.config;
   }
 

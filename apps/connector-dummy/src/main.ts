@@ -29,7 +29,7 @@ Usage: agent-office-dummy [options]
   -v, --version         print the version
   -h, --help            show this help
 
-While running, type: add [n], remove [n], ask, fail, block, done, pause, status, quit
+While running, type: add [n], remove [n], ask, fail, block, done, pause, meet, status, quit
 `;
 
 const { values: args } = parseArgs({
@@ -65,7 +65,6 @@ const TEAMS: Array<{ name: string; lead: string; roles: string[] }> = [
 const TASKS = ["Fix basket rounding", "Guest checkout", "Retry failed cards", "Tidy error copy", "Index product titles", "Typo tolerance", "Filter chips", "Launch post", "Weekly numbers", "Crash reporting", "Deep links", "Release checklist", "Cache hot searches", "Competitor roundup", "Onboarding emails", "Icon refresh", "Load test payments", "Audit logging", "Interview notes", "Pricing page"];
 const TOOLS = ["Read", "Edit", "Bash", "WebSearch", "Grep", "Write"];
 const ASKS = ["Spend $40 on a load-testing run?", "Merge without a second review?", "Email 200 beta users?", "Delete the old staging database?", "Add a new date library?"];
-const SNIPPETS = ["Running the test suite…", "Found it: an off-by-one in pagination.", "Three tests failing. Two are flaky.", "Rewriting this module, it’s a mess.", "Docs say one thing, code says another.", "That’s a lot of TODOs.", "Lint is clean.", "Benchmark: 40% faster.", "Who wrote this regex?", "Pushing a fix."];
 const ERRORS = ["Process exited with code 1", "Timed out after 600s", "Rate limited by the API", "Out of memory"];
 
 interface Dummy {
@@ -129,7 +128,7 @@ function hire(): Dummy {
 
 function fire(): void {
   const a = agents.pop();
-  if (a) office.bye(a.id);
+  if (a) office.bye(a.id, true);
 }
 
 const newTask = (): TaskRef => ({ id: `T-${++taskSeq}`, title: TASKS[taskSeq % TASKS.length] });
@@ -138,10 +137,20 @@ const status = (a: Dummy, state: AgentState, extra: Parameters<OfficeConnector["
   office.status(a.id, state, { spent: a.spent, budget: 5000, ...extra });
 };
 
-function begin(a: Dummy): void {
+function begin(a: Dummy, pair = random() < 0.25): void {
+  const fresh = !a.task;
   a.task ??= newTask();
   status(a, "working", { task: a.task, tool: pick(TOOLS) });
   a.next = between(14, 46);
+  // Sometimes a teammate joins in; agents on the same task meet in a meeting room.
+  if (fresh && pair) {
+    const mate = pick(agents.filter((o) => o !== a && o.state === "idle" && !o.task && o.team === a.team));
+    if (mate) {
+      mate.task = a.task;
+      status(mate, "working", { task: a.task, tool: pick(TOOLS) });
+      mate.next = a.next + between(-5, 5);
+    }
+  }
 }
 
 function finish(a: Dummy, outcome: "ask" | "fail" | "block" | "pass" | "done"): void {
@@ -182,7 +191,6 @@ function step(dt: number): void {
     if (a.next > 0) {
       if (a.state === "working" && random() < dt * 0.15) {
         a.spent += 2;
-        if (random() < 0.5) office.say(a.id, pick(SNIPPETS));
         status(a, "working", { task: a.task!, tool: pick(TOOLS) });
       }
       continue;
@@ -204,6 +212,12 @@ function force(what: string): void {
   const idle = agents.filter((a) => a.state === "idle");
   const a = pick(busy.length ? busy : idle.length ? idle : agents);
   if (!a) return console.log("Nobody here. Try `add`.");
+  if (what === "meet") {
+    const starter = pick(idle.filter((o) => agents.some((m) => m !== o && m.state === "idle" && m.team === o.team)));
+    if (!starter) return console.log("Nobody free to meet. Try `add`.");
+    begin(starter, true);
+    return console.log(`${starter.name} called a meeting`);
+  }
   if (what === "pause") {
     status(a, "paused");
     a.next = between(30, 60);
@@ -228,7 +242,7 @@ setInterval(() => {
 }, 1000);
 
 console.log(`agent-office-dummy ${APP_VERSION}: "${args.source}" sending ${count} agents to ${url}`);
-console.log("Commands: add [n], remove [n], ask, fail, block, done, pause, status, quit");
+console.log("Commands: add [n], remove [n], ask, fail, block, done, pause, meet, status, quit");
 
 if (process.stdin.isTTY || !process.stdin.readableEnded) {
   createInterface({ input: process.stdin }).on("line", (line) => {
@@ -242,7 +256,7 @@ if (process.stdin.isTTY || !process.stdin.readableEnded) {
         for (let i = 0; i < times; i++) fire();
         console.log(`${agents.length} agents left`);
         break;
-      case "ask": case "fail": case "block": case "done": case "pause":
+      case "ask": case "fail": case "block": case "done": case "pause": case "meet":
         force(cmd);
         break;
       case "status":
@@ -254,7 +268,7 @@ if (process.stdin.isTTY || !process.stdin.readableEnded) {
       case "":
         break;
       default:
-        console.log("Commands: add [n], remove [n], ask, fail, block, done, pause, status, quit");
+        console.log("Commands: add [n], remove [n], ask, fail, block, done, pause, meet, status, quit");
     }
   });
 }

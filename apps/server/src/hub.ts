@@ -13,10 +13,11 @@ import {
   type SourceView,
   type TaskRef,
 } from "@agent-office/protocol";
-import { likesFor, linesFor, TRAITS } from "./appearance/personality.ts";
+import { likesFor, linesFor, MANAGER_LINES, TRAITS } from "./appearance/personality.ts";
+import { mergePersonas, personaForRole } from "./appearance/personas.ts";
 import type { ConfigStore } from "./config/store.ts";
 import { agentKey, generateAgent, resolveLook, type AgentConfig, type OfficeConfig } from "./config/schema.ts";
-import type { Office, Profile } from "./sim/office.ts";
+import type { Office, OfficeSettings, Profile } from "./sim/office.ts";
 import type { Logger } from "./util/log.ts";
 
 const MAX_EVENTS = 1000;
@@ -37,10 +38,19 @@ export class Hub {
   private readonly office: Office;
   private readonly log: Logger;
 
+  /** One-off agents (HelloEvent.temporary): not in office.yaml. */
+  private readonly temporary = new Map<string, AgentConfig>();
+
   constructor(store: ConfigStore, office: Office, log: Logger) {
     this.store = store;
     this.office = office;
     this.log = log;
+    this.office.keepDesks(this.knownAgents(store.config));
+  }
+
+  /** Agents in office.yaml (and not hidden): their desks are kept while they're out. */
+  private knownAgents(config: OfficeConfig): Set<string> {
+    return new Set(Object.entries(config.agents).filter(([, a]) => !a.hidden).map(([key]) => key));
   }
 
   get config(): OfficeConfig {
@@ -88,7 +98,7 @@ export class Hub {
     const key = agentKey(source, ev.agent);
 
     if (ev.type === "agent.bye") {
-      this.leave(source, key);
+      this.leave(source, key, ev.gone === true);
       return null;
     }
     if (ev.type === "agent.hello") {
@@ -105,7 +115,8 @@ export class Hub {
         if (ev.task && !task) return "\"task\" needs an id and a title";
         let ask = ev.ask && typeof ev.ask === "object" && ev.ask.title ? { ...ev.ask, id: String(ev.ask.id ?? ev.ask.title) } : undefined;
         if (ev.state === "waiting" && !ask) ask = { id: key, title: ev.activity || "Needs a decision" };
-        this.office.status(key, { ...ev, state: ev.state as AgentState, task: task ?? undefined, ask });
+        const withKeys = Array.isArray(ev.with) ? ev.with.filter((w): w is string => typeof w === "string").slice(0, 20).map((w) => agentKey(source, w)) : undefined;
+        this.office.status(key, { ...ev, state: ev.state as AgentState, task: task ?? undefined, ask, with: withKeys });
         return null;
       }
       case "agent.say":
@@ -145,7 +156,7 @@ export class Hub {
 
   /** Make sure an agent is in office.yaml and in the office. False if refused. */
   private admit(source: string, key: string, hello?: HelloEvent): boolean {
-    let cfg = this.config.agents[key];
+    let cfg = this.config.agents[key] ?? this.temporary.get(key);
     if (!cfg) {
       if (!this.config.connectors.autoRegister) return false;
       cfg = generateAgent(key, {
@@ -153,10 +164,17 @@ export class Hub {
         name: typeof hello?.name === "string" ? hello.name.slice(0, 60) : undefined,
         role: typeof hello?.role === "string" ? hello.role.slice(0, 60) : undefined,
         team: typeof hello?.team === "string" ? hello.team.slice(0, 60) : undefined,
+        persona: typeof hello?.persona === "string" ? hello.persona : undefined,
+        personas: this.config.personas,
       });
       if (typeof hello?.reportsTo === "string") cfg.reportsTo = agentKey(source, hello.reportsTo);
-      this.store.register(key, cfg);
-      this.log.info(`Registered ${key} as ${cfg.name} in office.yaml`);
+      if (hello?.temporary === true) {
+        // One-off: kept in memory only, and gone for good when it leaves.
+        this.temporary.set(key, cfg);
+      } else {
+        this.store.register(key, cfg);
+        this.log.info(`Registered ${key} as ${cfg.name} in office.yaml`);
+      }
     }
     this.sources.get(source)?.agents.add(key);
     if (cfg.hidden) return true;
@@ -164,9 +182,11 @@ export class Hub {
     return true;
   }
 
-  private leave(source: string, key: string): void {
+  /** An agent leaves the office. Their desk is kept for them unless they're gone for good. */
+  private leave(source: string, key: string, gone = false): void {
     this.sources.get(source)?.agents.delete(key);
-    this.office.dismiss(key);
+    const temporary = this.temporary.delete(key);
+    this.office.dismiss(key, gone || temporary);
   }
 
   private touch(name: string, now: number): Source {
@@ -183,10 +203,37 @@ export class Hub {
     return src;
   }
 
+  /** The office-wide settings, including the manager dressed like an agent. */
+  settings(config: OfficeConfig, timezone: string): OfficeSettings {
+    const o = config.office;
+    let manager: Profile | null = null;
+    if (o.manager) {
+      const traits = o.manager.traits?.length ? o.manager.traits : ["Always early", "Cat person"];
+      manager = {
+        name: o.manager.name, source: "office", role: "Office manager", team: "", lead: false, boss: null,
+        look: resolveLook("office:manager", o.manager.look), traits: traits.slice(0, 4),
+        likes: likesFor(traits), lines: o.manager.lines?.length ? o.manager.lines : MANAGER_LINES, url: null,
+        persona: { ...mergePersonas(config.personas).get("generalist")!, id: "manager", label: "Office manager", work: o.manager.lines?.length ? o.manager.lines : MANAGER_LINES, chat: o.manager.lines?.length ? o.manager.lines : MANAGER_LINES, emotes: ["heart", "cup", "note"] },
+      };
+    }
+    const generalist = mergePersonas(config.personas).get("generalist")!;
+    const owner: Profile = {
+      name: o.owner?.name ?? "You", source: "office", role: "Your office", team: "", lead: false, boss: null,
+      look: resolveLook("office:owner", o.owner?.look), traits: [], likes: likesFor([]), lines: [], url: null,
+      persona: { ...generalist, id: "owner", label: "You", work: [], chat: [], done: [], stuck: [], emotes: [] },
+    };
+    return { name: o.name, timezone, speed: o.speed, pet: o.pet, visitors: o.visitors, seasonal: o.seasonal, manager, owner };
+  }
+
   /** Everything the office needs, from the YAML entry. */
   profile(key: string, cfg: AgentConfig): Profile {
     const traits = cfg.traits?.length ? cfg.traits : generateAgent(key, { source: cfg.source }).traits!;
+    const personas = mergePersonas(this.config.personas);
+    const base = personas.get(cfg.persona ?? personaForRole(cfg.role, personas))!;
+    // Lines set for this agent in office.yaml are all they say.
+    const persona = cfg.lines?.length ? { ...base, work: cfg.lines, chat: cfg.lines } : base;
     return {
+      persona,
       name: cfg.name,
       source: cfg.source,
       role: cfg.role ?? "",
@@ -223,19 +270,20 @@ export class Hub {
 
   /** office.yaml changed on disk: restyle, regroup or remove agents to match. */
   reconfigure(config: OfficeConfig, timezone: string): void {
-    this.office.setOffice({ name: config.office.name, timezone, speed: config.office.speed, cats: config.office.cats });
+    this.office.setOffice(this.settings(config, timezone));
     for (const [source, src] of this.sources) {
       for (const key of [...src.agents]) {
-        const cfg = config.agents[key];
+        const cfg = config.agents[key] ?? this.temporary.get(key);
         if (!cfg) {
           // Deleted from the file while present: re-register (with a fresh look) or let it go.
-          if (!this.admit(source, key)) this.leave(source, key);
+          if (!this.admit(source, key)) this.leave(source, key, true);
         } else if (cfg.hidden) {
-          this.office.dismiss(key);
+          this.office.dismiss(key, true);
         } else {
           this.office.admit(key, this.profile(key, cfg));
         }
       }
     }
+    this.office.keepDesks(this.knownAgents(config));
   }
 }

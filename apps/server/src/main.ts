@@ -62,10 +62,10 @@ const office = new Office({
   name: config.office.name,
   timezone: timezone(),
   speed: config.office.speed,
-  cats: config.office.cats,
   saved: loadState(statePath),
 });
 const hub = new Hub(store, office, log);
+office.setOffice(hub.settings(config, timezone()));
 
 const tls = config.server.tls ? { cert: store.relative(config.server.tls.cert), key: store.relative(config.server.tls.key) } : undefined;
 let http;

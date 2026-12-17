@@ -9,11 +9,24 @@ export type Router = (fromX: number, fromY: number, toX: number, toY: number) =>
 
 const STEPS: Point[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]];
 
-export function makeRouter({ W, D, solid }: { W: number; D: number; solid: Rect[] }): Router {
-  const cols = W * 2;
-  const rows = D * 2;
+type Area = { x: number; y: number; w: number; h: number };
+
+export function makeRouter({ W, D, solid, areas }: { W: number; D: number; solid: Rect[]; areas?: Area[] }): Router {
+  const cols = Math.ceil(W * 2);
+  const rows = Math.ceil(D * 2);
   const blocked = new Uint8Array(cols * rows);
   const centre = (i: number) => i / 2 + 0.25;
+
+  // Outside the floor areas is outdoors.
+  if (areas) {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cx = centre(c);
+        const cy = centre(r);
+        if (!areas.some((a) => cx > a.x && cx < a.x + a.w && cy > a.y && cy < a.y + a.h)) blocked[r * cols + c] = 1;
+      }
+    }
+  }
 
   for (const [x0, y0, x1, y1] of solid) {
     for (let r = Math.max(0, Math.floor((y0 - 0.4) * 2)); r < Math.min(rows, Math.ceil((y1 + 0.4) * 2)); r++) {

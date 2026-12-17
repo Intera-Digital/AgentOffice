@@ -135,7 +135,7 @@ export class PaperclipMapper {
       if (ids.has(id)) continue;
       this.hellos.delete(id);
       this.statuses.delete(id);
-      out.push({ type: "agent.bye", agent: id });
+      out.push({ type: "agent.bye", agent: id, gone: true });
     }
     return out;
   }

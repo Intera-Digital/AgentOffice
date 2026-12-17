@@ -23,6 +23,8 @@ const APPS = [
   { name: "agent-office-client", entry: "apps/client/src/main.ts", embedUi: true },
   { name: "agent-office-dummy", entry: "apps/connector-dummy/src/main.ts" },
   { name: "agent-office-paperclip", entry: "apps/connector-paperclip/src/main.ts" },
+  { name: "agent-office-claude", entry: "apps/connector-claude-code/src/main.ts" },
+  { name: "agent-office-github", entry: "apps/connector-github/src/main.ts" },
 ];
 
 const TYPES = {
