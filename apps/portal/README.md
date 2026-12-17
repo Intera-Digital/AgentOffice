@@ -1,0 +1,73 @@
+# Agent Office Portal
+
+Native ESP-IDF 5.5.5 and LVGL 9.5 firmware for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C** with 32 MB flash. Check the model printed on the board before flashing. Other 466 × 466 boards may have different wiring and flash sizes.
+
+![Ada in all six agent states in the desktop simulator](screenshots/states.png)
+
+## Quick commands
+
+Run these from the repository root after `npm ci`.
+
+| Command | Purpose |
+| --- | --- |
+| `npm run portal:sim` or `npm run portal:emulator` | Launch the six-agent desktop demo |
+| `npm run portal:setup` | Preview pairing. Press Space twice to simulate joining and saving |
+| `npm run portal:test` | Check labels, swipe navigation, URL parsing and setup screen switching |
+| `npm run portal:states` | Export the six-state comparison to `dist/portal/states.bmp` |
+| `npm run portal:build` | Compile and verify a single flashable image |
+| `npm run portal:flash -- /dev/cu.usbmodemXXXX` | Build and write the individual firmware images to the specified 1.75C, preserving the current NVS partition |
+
+## Shared workstation artwork
+
+Run `npm ci` at the repository root before the first build. Both launch scripts run `scripts/portal-sprites.mjs` to render the web client's seated, typing and napping sprites, chair, desk and accessories into a palette-indexed C++ header. Identical rows are stored once. The device applies the agent's full eight-colour palette at runtime. Regenerate by rerunning either script after editing the web artwork.
+
+## Desktop simulator
+
+Run `npm run portal:sim` from the repository root. On macOS install CMake and SDL2 with `brew install cmake sdl2` if needed. The simulator reuses the firmware’s LVGL component when present, otherwise CMake fetches LVGL v9.5.0. No ESP-IDF installation, credentials or device required.
+
+Drag left or right to change agents. Drag down for Settings and up to go back. The arrow keys perform the same gestures. Reset in the simulator opens a mock network screen and leaves your device untouched. Press Space to simulate joining the network, then Space again to simulate submitting the phone form. The preview shows Connecting and Done before returning to the roster. Space advances sample states. Press W for Wi-Fi loss, O for an unreachable office or P for denied access. Press the same key again to restore the roster. Escape closes the window. Run `npm run portal:sim -- --test` for a headless swipe check or `npm run portal:sim -- --snapshot /tmp/portal.bmp` to capture a frame. Use `npm run portal:sim -- --states /tmp/states.bmp` to compare all six states.
+
+This runs the same C++ screen, animation and gesture handlers with demo data and an SDL2 display. It does not execute the ESP32 binary or simulate Wi-Fi, board memory limits, touchscreen calibration or AMOLED timing.
+
+## Build the firmware
+
+From the repository root, run `npm run portal:build`. The first build downloads the locked components. The script uses an activated ESP-IDF environment or looks for `~/esp/esp-idf-v5.5.5`. On a fresh machine, install the SDK first with Git, Python, CMake and the [Espressif prerequisites](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/get-started/).
+
+```sh
+git clone --recursive --branch v5.5.5 --depth 1 https://github.com/espressif/esp-idf.git ~/esp/esp-idf-v5.5.5
+~/esp/esp-idf-v5.5.5/install.sh esp32s3
+. ~/esp/esp-idf-v5.5.5/export.sh
+npm run portal:build
+```
+
+## Connect from a phone
+
+1. Run the office server on an address the display can reach. Use the server port (normally 4300), not the desktop client port. Set a viewer password in office.yaml.
+2. On **Step 1**, open Wi-Fi settings on your phone. Join the displayed Portal network using the random 12-digit password, including any leading zeros. Stay connected even if the phone reports no internet. The demo QR in the simulator cannot pair a device.
+3. The display advances to **Step 2** when the phone gets an IP address. Tap Next if needed. Scan the QR code or visit `http://192.168.4.1/` on the phone. Tap the QR screen to go back.
+4. Enter the 2.4 GHz Wi-Fi name and password, office URL such as `https://office.example.com` or `http://192.168.1.50:4300`, and the viewer password. The device adds `/api/v1/portal`. Use a hostname or IPv4 address reachable from Wi-Fi. Prefer HTTPS with a trusted certificate. Plain HTTP exposes the viewer password and office data to network observers.
+5. Save and restart. **Step 3** shows Connecting while the device joins Wi-Fi and requests the roster. **Done!** appears for two seconds after a successful response, then the agent view opens. If the password is rejected or the connection takes too long, tap Edit connection to retry setup.
+
+## Settings
+
+Swipe down from an agent, empty roster or offline screen. Swipe up or tap Back to return.
+
+- **Factory Reset → Reset Portal** clears the saved Wi-Fi and office credentials, then restarts at Step 1. Cancel returns to Settings. Reset only affects the Portal. It does not modify the office server or securely wipe flash. It suppresses any compiled-in fallback credentials but cannot remove them from the firmware.
+
+A first-time device stays in setup until configured. The local HTTP form is available only on the dedicated setup network. Credentials persist in device NVS, unencrypted by default. Protect physical access. Existing private `main/settings.h` values remain a fallback for unconfigured devices and are compiled into any build using them. Leave that file empty for distributable builds.
+
+The firmware polls `GET /api/v1/portal` using the viewer bearer password every three seconds. The endpoint returns the first 128 active roster entries, excluding visitors, management and departing agents. Swiping and animation run locally. A failed refresh clears the roster and shows an empty desk with the reason and an Edit connection button. A 12-second timeout also clears a stale roster if polling stalls. Wi-Fi reconnects automatically. Denied or rate-limited requests back off for a minute. A valid response restores the selected agent when available. A successful empty roster shows No agents. The server sends each agent’s level so their desk, monitors, chair and accessories match the web office. Seasonal decorations are omitted. The built-in Latin font does not cover every Unicode glyph.
+
+## Transfer
+
+The build verifies the merged image against the ESP-IDF flash manifest. Transfer `dist/portal/agent-office-1.75C.bin` and its adjacent SHA-256 file together. The build never flashes automatically. For routine updates with this partition layout, use the explicit `portal:flash` command above to retain pairing.
+
+**Writing the merged image at 0x0 replaces the bootloader, partition table, stored settings in the covered region and existing application.** Back up anything needed first. With ESP-IDF activated, from the repository root, substitute the actual USB serial port below.
+
+```sh
+cd dist/portal
+shasum -a 256 -c agent-office-1.75C.bin.sha256
+python -m esptool --chip esp32s3 --port /dev/cu.usbmodemXXXX write_flash 0x0 agent-office-1.75C.bin
+```
+
+After reset, check the display, swipe in both directions including wraparound, then test live changes, sleep, Wi-Fi loss and reconnection. See the [Waveshare board guide](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C) for USB download mode.

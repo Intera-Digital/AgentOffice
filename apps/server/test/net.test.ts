@@ -111,3 +111,19 @@ test("the client understands the usual ways of writing a server address", () => 
   assert.equal(endpoints("https://office.example.com").ws, "wss://office.example.com/ws");
   assert.equal(endpoints("https://example.com/office/").info, "https://example.com/office/api/v1/info");
 });
+
+test("Portal uses viewer auth and exposes agent appearance and task without office geometry", async () => {
+  const url = base + "/api/v1/portal";
+  assert.equal((await fetch(url)).status, 401);
+  const event = { type: "agent.status", agent: "ada", state: "working", task: { id: "1", title: "Run tests" } };
+  assert.equal((await post({ source: "portal", events: [event] }, "send")).status, 200);
+  const res = await fetch(url, { headers: { authorization: "Bearer open sesame" } });
+  assert.equal(res.status, 200);
+  const roster = await res.json();
+  const ada = roster.agents.find((p: { task: string }) => p.task === "Run tests");
+  assert.equal(ada.state, "working");
+  assert.ok(ada.level >= 1);
+  assert.match(ada.look.shirt, /^#[0-9a-f]{6}$/i);
+  assert.equal(ada.x, undefined);
+  assert.equal(roster.layout, undefined);
+});

@@ -28,9 +28,17 @@
     "test": "node --disable-warning=ExperimentalWarning --test apps/*/test/*.test.ts",
     "paperclip": "npm start -w @agent-office/connector-paperclip --",
     "claude": "npm start -w @agent-office/connector-claude-code --",
-    "github": "npm start -w @agent-office/connector-github --"
+    "github": "npm start -w @agent-office/connector-github --",
+    "portal:build": "bash scripts/build-portal.sh",
+    "portal:sim": "bash scripts/portal-sim.sh",
+    "portal:emulator": "npm run portal:sim --",
+    "portal:test": "bash scripts/portal-sim.sh --test",
+    "portal:setup": "bash scripts/portal-sim.sh --setup",
+    "portal:states": "bash scripts/portal-sim.sh --states \"$PWD/dist/portal/states.bmp\"",
+    "portal:flash": "bash scripts/build-portal.sh --flash"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "postject": "^1.0.0-alpha.6",
