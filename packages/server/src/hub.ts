@@ -1,0 +1,237 @@
+/**
+ * Connects the outside world to the office: validates connector batches,
+ * looks agents up in office.yaml (adding new ones), tracks which sources are
+ * alive, and applies config edits to the running office.
+ */
+import {
+  AGENT_STATES,
+  type AgentState,
+  type ConnectorEvent,
+  type EventBatchResult,
+  type HelloEvent,
+  type SourceView,
+  type TaskRef,
+} from "@agent-office/protocol";
+import { likesFor, linesFor, TRAITS } from "./appearance/personality.ts";
+import type { ConfigStore } from "./config/store.ts";
+import { agentKey, generateAgent, resolveLook, type AgentConfig, type OfficeConfig } from "./config/schema.ts";
+import type { Office, Profile } from "./sim/office.ts";
+import type { Logger } from "./util/log.ts";
+
+const MAX_EVENTS = 1000;
+const NAME = /^[\w.@:/-]{1,120}$/;
+
+interface Source {
+  lastSeen: number;
+  agents: Set<string>;
+  online: boolean;
+}
+
+export class Hub {
+  private sources = new Map<string, Source>();
+  /** Connector-supplied links, not worth persisting in YAML. */
+  private urls = new Map<string, string>();
+
+  private readonly store: ConfigStore;
+  private readonly office: Office;
+  private readonly log: Logger;
+
+  constructor(store: ConfigStore, office: Office, log: Logger) {
+    this.store = store;
+    this.office = office;
+    this.log = log;
+  }
+
+  get config(): OfficeConfig {
+    return this.store.config;
+  }
+
+  // ─── Connector input ───────────────────────────────────────────────────────
+
+  ingest(body: unknown, now: number): EventBatchResult {
+    if (!body || typeof body !== "object") return { ok: false, accepted: 0, errors: ["Body must be a JSON object"] };
+    const { source, events, present } = body as Record<string, unknown>;
+    if (typeof source !== "string" || !NAME.test(source)) {
+      return { ok: false, accepted: 0, errors: ["\"source\" must be 1–120 characters of letters, digits and . @ : / _ -"] };
+    }
+    if (events != null && !Array.isArray(events)) return { ok: false, accepted: 0, errors: ["\"events\" must be an array"] };
+    const list = (events ?? []) as unknown[];
+    if (list.length > MAX_EVENTS) return { ok: false, accepted: 0, errors: [`At most ${MAX_EVENTS} events per batch`] };
+
+    this.office.now = now;
+    const src = this.touch(source, now);
+    const errors: string[] = [];
+    let accepted = 0;
+
+    list.forEach((raw, i) => {
+      const problem = this.apply(source, raw as ConnectorEvent);
+      if (problem) errors.push(`events[${i}]: ${problem}`);
+      else accepted++;
+    });
+
+    if (Array.isArray(present)) {
+      const roster = new Set(present.filter((id): id is string => typeof id === "string").map((id) => agentKey(source, id)));
+      for (const key of roster) if (!this.office.has(key)) this.admit(source, key);
+      for (const key of src.agents) if (!roster.has(key)) this.leave(source, key);
+    }
+    return { ok: errors.length === 0, accepted, ...(errors.length ? { errors } : {}) };
+  }
+
+  /** Apply one event. Returns an error message, or null. */
+  private apply(source: string, ev: ConnectorEvent): string | null {
+    if (!ev || typeof ev !== "object") return "not an object";
+    if (typeof ev.agent !== "string" || !NAME.test(ev.agent)) return "\"agent\" must be an id string";
+    const key = agentKey(source, ev.agent);
+
+    if (ev.type === "agent.bye") {
+      this.leave(source, key);
+      return null;
+    }
+    if (ev.type === "agent.hello") {
+      if (ev.url && typeof ev.url === "string") this.urls.set(key, ev.url);
+      return this.admit(source, key, ev) ? null : this.unknownAgent(key);
+    }
+    if (!this.office.has(key) && !this.admit(source, key)) return this.unknownAgent(key);
+    if (!this.office.has(key)) return null; // hidden in office.yaml
+
+    switch (ev.type) {
+      case "agent.status": {
+        if (!AGENT_STATES.includes(ev.state)) return `"state" must be one of ${AGENT_STATES.join(", ")}`;
+        const task = this.task(ev.task);
+        if (ev.task && !task) return "\"task\" needs an id and a title";
+        let ask = ev.ask && typeof ev.ask === "object" && ev.ask.title ? { ...ev.ask, id: String(ev.ask.id ?? ev.ask.title) } : undefined;
+        if (ev.state === "waiting" && !ask) ask = { id: key, title: ev.activity || "Needs a decision" };
+        this.office.status(key, { ...ev, state: ev.state as AgentState, task: task ?? undefined, ask });
+        return null;
+      }
+      case "agent.say":
+        if (typeof ev.text !== "string" || !ev.text.trim()) return "\"text\" is required";
+        this.office.say(key, ev.text);
+        return null;
+      case "task.done": {
+        const task = this.task(ev.task);
+        if (!task) return "\"task\" needs an id and a title";
+        this.office.taskDone(key, task);
+        return null;
+      }
+      case "task.handoff": {
+        const task = this.task(ev.task);
+        if (!task) return "\"task\" needs an id and a title";
+        if (typeof ev.to !== "string") return "\"to\" must be an agent id";
+        const to = agentKey(source, ev.to);
+        if (!this.office.has(to)) this.admit(source, to);
+        this.office.handoff(key, to, task);
+        return null;
+      }
+      default:
+        return `unknown event type "${(ev as { type?: unknown }).type}"`;
+    }
+  }
+
+  private task(t: unknown): TaskRef | null {
+    if (!t || typeof t !== "object") return null;
+    const { id, title, url } = t as Record<string, unknown>;
+    if (id == null || typeof title !== "string" || !title.trim()) return null;
+    return { id: String(id), title, ...(typeof url === "string" ? { url } : {}) };
+  }
+
+  private unknownAgent(key: string): string {
+    return `unknown agent "${key}" (add it to office.yaml or turn on connectors.autoRegister)`;
+  }
+
+  /** Make sure an agent is in office.yaml and in the office. False if refused. */
+  private admit(source: string, key: string, hello?: HelloEvent): boolean {
+    let cfg = this.config.agents[key];
+    if (!cfg) {
+      if (!this.config.connectors.autoRegister) return false;
+      cfg = generateAgent(key, {
+        source,
+        name: typeof hello?.name === "string" ? hello.name.slice(0, 60) : undefined,
+        role: typeof hello?.role === "string" ? hello.role.slice(0, 60) : undefined,
+        team: typeof hello?.team === "string" ? hello.team.slice(0, 60) : undefined,
+      });
+      if (typeof hello?.reportsTo === "string") cfg.reportsTo = agentKey(source, hello.reportsTo);
+      this.store.register(key, cfg);
+      this.log.info(`Registered ${key} as ${cfg.name} in office.yaml`);
+    }
+    this.sources.get(source)?.agents.add(key);
+    if (cfg.hidden) return true;
+    this.office.admit(key, this.profile(key, cfg));
+    return true;
+  }
+
+  private leave(source: string, key: string): void {
+    this.sources.get(source)?.agents.delete(key);
+    this.office.dismiss(key);
+  }
+
+  private touch(name: string, now: number): Source {
+    let src = this.sources.get(name);
+    if (!src) {
+      src = { lastSeen: now, agents: new Set(), online: true };
+      this.sources.set(name, src);
+      this.log.info(`Connector "${name}" connected`);
+    } else if (!src.online) {
+      this.log.info(`Connector "${name}" is back`);
+    }
+    src.lastSeen = now;
+    src.online = true;
+    return src;
+  }
+
+  /** Everything the office needs, from the YAML entry. */
+  profile(key: string, cfg: AgentConfig): Profile {
+    const traits = cfg.traits?.length ? cfg.traits : generateAgent(key, { source: cfg.source }).traits!;
+    return {
+      name: cfg.name,
+      source: cfg.source,
+      role: cfg.role ?? "",
+      team: cfg.team ?? cfg.source,
+      lead: !!cfg.lead,
+      boss: cfg.reportsTo ?? null,
+      look: resolveLook(key, cfg.look),
+      traits: traits.slice(0, 4),
+      likes: likesFor(traits, cfg.likes),
+      lines: linesFor(traits.filter((t) => TRAITS[t]), cfg.lines),
+      url: this.urls.get(key) ?? null,
+    };
+  }
+
+  // ─── Housekeeping ──────────────────────────────────────────────────────────
+
+  /** Sources that went quiet take their agents with them. */
+  sweep(now: number): boolean {
+    const timeout = this.config.connectors.presenceTimeout;
+    let changed = false;
+    for (const [name, src] of this.sources) {
+      if (!src.online || !timeout || now - src.lastSeen < timeout) continue;
+      src.online = false;
+      changed = true;
+      this.log.warn(`Connector "${name}" went quiet; its ${src.agents.size} agent(s) are leaving`);
+      for (const key of [...src.agents]) this.leave(name, key);
+    }
+    return changed;
+  }
+
+  sourceViews(): SourceView[] {
+    return [...this.sources].map(([name, s]) => ({ name, lastSeen: s.lastSeen, agents: s.agents.size, online: s.online }));
+  }
+
+  /** office.yaml changed on disk: restyle, regroup or remove agents to match. */
+  reconfigure(config: OfficeConfig, timezone: string): void {
+    this.office.setOffice({ name: config.office.name, timezone, speed: config.office.speed, cats: config.office.cats });
+    for (const [source, src] of this.sources) {
+      for (const key of [...src.agents]) {
+        const cfg = config.agents[key];
+        if (!cfg) {
+          // Deleted from the file while present: re-register (with a fresh look) or let it go.
+          if (!this.admit(source, key)) this.leave(source, key);
+        } else if (cfg.hidden) {
+          this.office.dismiss(key);
+        } else {
+          this.office.admit(key, this.profile(key, cfg));
+        }
+      }
+    }
+  }
+}

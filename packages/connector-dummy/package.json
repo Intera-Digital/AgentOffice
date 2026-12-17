@@ -1,0 +1,12 @@
+{
+  "name": "@agent-office/connector-dummy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts"
+  },
+  "dependencies": {
+    "@agent-office/connector-sdk": "*"
+  }
+}

@@ -1,0 +1,5 @@
+node_modules/
+packages/client/dist/
+*.state.json
+office.yaml
+.DS_Store

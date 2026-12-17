@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Agent Office</title>
+  <link rel="stylesheet" href="main.css">
+</head>
+<body>
+  <header>
+    <h1 id="company">Office</h1>
+    <div id="counts"></div>
+    <div id="clock" aria-label="Office time"></div>
+  </header>
+  <main>
+    <canvas id="office" role="img" aria-label="Pixel-art office floor. The people list beside it gives the same information as text."></canvas>
+    <div class="note" id="source" role="status" hidden></div>
+    <div class="note" id="offline" role="status" hidden>Lost the office server. Reconnecting…</div>
+    <div id="tools">
+      <button id="out" aria-label="Zoom out">−</button>
+      <button id="in" aria-label="Zoom in">+</button>
+      <button id="fit">Fit</button>
+      <button id="names" aria-pressed="false">Names</button>
+      <select id="light" aria-label="Time of day">
+        <option value="">Time now</option>
+        <option value="12">Midday</option>
+        <option value="16.2">Dusk</option>
+        <option value="22">Night</option>
+      </select>
+      <button id="hide">Hide panel</button>
+    </div>
+    <section id="card" aria-label="Selected agent" hidden></section>
+  </main>
+  <aside id="side">
+    <div id="search"><input id="find" type="search" placeholder="Find someone or something" aria-label="Find an agent"></div>
+    <div id="people"></div>
+    <div id="news"><h3>Lately</h3><ol id="feed"></ol></div>
+  </aside>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

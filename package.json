@@ -1,0 +1,30 @@
+{
+  "name": "agent-office",
+  "private": true,
+  "type": "module",
+  "description": "An interactive pixel-art office for your AI agents",
+  "workspaces": [
+    "packages/protocol",
+    "packages/connector-sdk",
+    "packages/server",
+    "packages/client",
+    "packages/connector-dummy"
+  ],
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "build": "npm run build -w @agent-office/client",
+    "start": "npm run build && npm start -w @agent-office/server --",
+    "server": "npm start -w @agent-office/server --",
+    "dev": "node scripts/dev.mjs",
+    "dummy": "npm start -w @agent-office/connector-dummy --",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --disable-warning=ExperimentalWarning --test packages/*/test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  }
+}
