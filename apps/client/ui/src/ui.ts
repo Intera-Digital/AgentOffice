@@ -200,6 +200,31 @@ export class Panel {
   private renderCard(): void {
     const w = this.world;
     const card = $("#card");
+    const slot = this.renderer.selectedRack;
+    if (slot !== null && w.layout?.items.some(item => item.rack === slot)) {
+      const site = w.monitors.find(m => m.slot === slot);
+      const key = JSON.stringify(["rack", slot, site, w.timezone]);
+      card.hidden = false;
+      if (this.cardKey === key) return;
+      this.cardKey = key;
+      const close = el("button", "x", "×");
+      close.setAttribute("aria-label", "Close");
+      close.onclick = () => this.renderer.select(null);
+      const details = el("dl");
+      if (site) {
+        const reported = new Date(site.at * 1000).toLocaleString(undefined, { timeZone: w.timezone, timeZoneName: "short" });
+        details.append(
+          el("dt", "", "Monitor"), el("dd", "", site.name),
+          el("dt", "", "Monitor ID"), el("dd", "", site.id),
+          el("dt", "", "Site status"), el("dd", "", site.state === "down" ? "Down" : "Up"),
+          el("dt", "", "Last report"), el("dd", "", reported),
+        );
+        if (site.state === "repairing") details.append(el("dt", "", "Rack"), el("dd", "", "Awaiting repair completion"));
+      }
+      card.replaceChildren(close, el("h2", "", `Server rack ${slot + 1}`),
+        el("p", "role", site ? "Uptime Kuma" : "No monitor assigned"), details);
+      return;
+    }
     const p = this.renderer.selected ? w.people.get(this.renderer.selected) : undefined;
     card.hidden = !p;
     if (!p) {

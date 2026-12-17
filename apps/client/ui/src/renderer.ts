@@ -52,6 +52,7 @@ export interface RendererOptions {
 
 export class Renderer {
   selected: string | null = null;
+  selectedRack: number | null = null;
   hovered: string | null = null;
   showNames = false;
   /** Override the hour (0–24) for the lighting, e.g. to preview night. */
@@ -188,7 +189,9 @@ export class Renderer {
   }
 
   /** Select someone; by default the camera follows them. */
-  select(id: string | null, follow = true): void {
+  select(target: string | number | null, follow = true): void {
+    const id = typeof target === "string" ? target : null;
+    this.selectedRack = typeof target === "number" ? target : null;
     this.selected = id;
     if (id && follow) {
       this.follow = true;
@@ -231,19 +234,20 @@ export class Renderer {
         this.camY = clamp(drag.cy - (dy * this.dpr) / this.zoom, b.y, b.y + b.h);
         s.style.cursor = "grabbing";
       } else {
-        const id = this.pick(e)?.id ?? null;
+        const target = this.pick(e);
+        const id = typeof target === "string" ? target : null;
         if (id !== this.hovered) {
           this.hovered = id;
           this.opts.onHover?.(id);
         }
-        s.style.cursor = id ? "pointer" : "grab";
+        s.style.cursor = target !== null ? "pointer" : "grab";
       }
     });
     s.addEventListener("pointerup", (e) => {
       const d = drag;
       drag = null;
       s.style.cursor = "grab";
-      if (d && !d.moved) this.select(this.pick(e)?.id ?? null, false);
+      if (d && !d.moved) this.select(this.pick(e), false);
     });
     s.addEventListener("pointercancel", () => (drag = null));
     s.addEventListener("pointerleave", () => {
@@ -251,8 +255,8 @@ export class Renderer {
     });
   }
 
-  /** The person nearest the pointer, if any is close enough. */
-  private pick(e: PointerEvent): Person | null {
+  /** People and racks in the same projected coordinates as the canvas. */
+  private pick(e: PointerEvent): string | number | null {
     const wx = this.camX + (e.offsetX * this.dpr - this.screen.width / 2) / this.zoom;
     const wy = this.camY + (e.offsetY * this.dpr - this.screen.height / 2) / this.zoom;
     let best: Person | null = null;
@@ -265,7 +269,18 @@ export class Renderer {
         best = p;
       }
     }
-    return best;
+    if (best) return best.id;
+    let nearest: Drawable | undefined;
+    for (const rack of this.items) {
+      if (rack.item?.rack == null) continue;
+      const dx = wx - rack.px!;
+      const dy = wy - rack.py!;
+      // Projected silhouette of a 0.75 × 0.8 tile, 40-pixel-tall cabinet.
+      if (dx < -12.8 || dx > 12 || dy < Math.abs(dx) / 2 - 40 ||
+          dy > Math.min(12 - dx / 2, 12.8 + dx / 2)) continue;
+      if (!nearest || rack.py! > nearest.py!) nearest = rack;
+    }
+    return nearest?.item?.rack ?? null;
   }
 
   // ─── Effects ───────────────────────────────────────────────────────────────
