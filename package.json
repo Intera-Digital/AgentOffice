@@ -6,25 +6,31 @@
   "workspaces": [
     "packages/protocol",
     "packages/connector-sdk",
-    "packages/server",
-    "packages/client",
-    "packages/connector-dummy"
+    "apps/server",
+    "apps/client",
+    "apps/connector-dummy",
+    "apps/connector-paperclip"
   ],
   "engines": {
     "node": ">=23.6"
   },
   "scripts": {
     "build": "npm run build -w @agent-office/client",
-    "start": "npm run build && npm start -w @agent-office/server --",
+    "package": "node --disable-warning=ExperimentalWarning scripts/package.mjs",
+    "start": "npm run build && node scripts/run.mjs",
+    "dev": "node scripts/run.mjs --watch",
     "server": "npm start -w @agent-office/server --",
-    "dev": "node scripts/dev.mjs",
+    "client": "npm start -w @agent-office/client --",
     "dummy": "npm start -w @agent-office/connector-dummy --",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --disable-warning=ExperimentalWarning --test packages/*/test/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --test apps/*/test/*.test.ts",
+    "paperclip": "npm start -w @agent-office/connector-paperclip --"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
+    "postject": "^1.0.0-alpha.6",
     "typescript": "^7.0.2"
-  }
+  },
+  "version": "0.2.0"
 }

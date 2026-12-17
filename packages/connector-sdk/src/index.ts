@@ -9,6 +9,7 @@
  * Events are batched and sent every `flushMs`. If the server is unreachable
  * the batch is kept (up to `maxQueue` events) and retried.
  */
+import { PROTOCOL_VERSION } from "@agent-office/protocol";
 import type {
   AgentState,
   AskRef,
@@ -21,6 +22,7 @@ import type {
 } from "@agent-office/protocol";
 
 export type * from "@agent-office/protocol";
+export { APP_VERSION, PROTOCOL_VERSION } from "@agent-office/protocol";
 
 export interface ConnectorOptions {
   /** Server base URL, e.g. http://localhost:4300 */
@@ -34,12 +36,14 @@ export interface ConnectorOptions {
   heartbeatMs?: number;
   maxQueue?: number;
   onError?: (err: Error) => void;
+  /** Called when the server is reachable again after an error. */
+  onReconnect?: () => void;
 }
 
 type StatusExtra = Omit<StatusEvent, "type" | "agent" | "state">;
 
 export class OfficeConnector {
-  readonly options: Required<Omit<ConnectorOptions, "token" | "onError">> & Pick<ConnectorOptions, "token" | "onError">;
+  readonly options: Required<Omit<ConnectorOptions, "token" | "onError" | "onReconnect">> & Pick<ConnectorOptions, "token" | "onError" | "onReconnect">;
   private queue: ConnectorEvent[] = [];
   private roster = new Set<string>();
   private timers: ReturnType<typeof setInterval>[] = [];
@@ -118,12 +122,13 @@ export class OfficeConnector {
     if (this.sending || (!this.queue.length && !this.rosterDirty)) return true;
     this.sending = true;
     const events = this.queue.splice(0, 500);
-    const batch: EventBatch = { source: this.options.source, events, present: [...this.roster] };
+    const batch: EventBatch = { protocol: PROTOCOL_VERSION, source: this.options.source, events, present: [...this.roster] };
     try {
       const res = await fetch(`${this.options.url}/api/v1/events`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
+          "user-agent": `agent-office-connector/${this.options.source}`,
           ...(this.options.token ? { authorization: `Bearer ${this.options.token}` } : {}),
         },
         body: JSON.stringify(batch),
@@ -134,11 +139,16 @@ export class OfficeConnector {
       if (!res.ok && res.status !== 400) throw new Error(`Server answered ${res.status}`);
       if (body.errors?.length) this.options.onError?.(new Error(`Server rejected events: ${body.errors.join("; ")}`));
       this.rosterDirty = false;
+      if (this.lastFailure) this.options.onReconnect?.();
       this.lastFailure = "";
       return true;
     } catch (err) {
       this.queue.unshift(...events);
-      const e = err instanceof Error ? err : new Error(String(err));
+      let e = err instanceof Error ? err : new Error(String(err));
+      const code = (e.cause as { code?: string } | undefined)?.code;
+      if (e.message === "fetch failed" || e.name === "TimeoutError") {
+        e = new Error(`Can't reach ${this.options.url} (${code ?? e.name}); will keep retrying`);
+      }
       if (e.message !== this.lastFailure) this.options.onError?.(e);
       this.lastFailure = e.message;
       return false;

@@ -8,7 +8,73 @@
  * resulting office to clients.
  */
 
+/**
+ * Bumped on breaking wire changes. Apps refuse to talk across a mismatch
+ * instead of misbehaving, since server, client and connectors are deployed
+ * separately.
+ */
 export const PROTOCOL_VERSION = 1;
+
+/** Release version shared by all the apps in this repo. */
+export const APP_VERSION = "0.2.0";
+
+// ─── Progression ─────────────────────────────────────────────────────────────
+// Shared so the server's announcements and the client's drawing agree.
+
+/** XP awarded by the server. */
+export const XP = {
+  /** A task reported done (once per task). */
+  task: 20,
+  /** A run that ends without failing. */
+  run: 5,
+  /** Each minute spent working. */
+  minute: 1,
+  /** Handing a task over to someone else. */
+  handoff: 3,
+} as const;
+
+/** Level 1 at 0 XP, 2 at 25, 3 at 100, 4 at 225… (25 × (level − 1)²). */
+export const levelFor = (xp: number): number => 1 + Math.floor(Math.sqrt(Math.max(0, xp) / 25));
+export const xpForLevel = (level: number): number => 25 * (Math.max(1, level) - 1) ** 2;
+
+export type PerkId = "mug" | "lamp" | "plant" | "screen2" | "chair" | "walnut" | "keyboard" | "trophy" | "gold";
+
+/** Desk upgrades, earned at these levels and kept for good. */
+export const PERKS: ReadonlyArray<{ level: number; id: PerkId; name: string }> = [
+  { level: 2, id: "mug", name: "a coffee mug" },
+  { level: 3, id: "lamp", name: "a desk lamp" },
+  { level: 4, id: "plant", name: "a desk plant" },
+  { level: 5, id: "screen2", name: "a second monitor" },
+  { level: 6, id: "chair", name: "a comfy chair" },
+  { level: 7, id: "walnut", name: "a walnut desk" },
+  { level: 8, id: "keyboard", name: "a glowing keyboard" },
+  { level: 10, id: "trophy", name: "a trophy" },
+  { level: 12, id: "gold", name: "a gold-trimmed desk" },
+];
+
+export const hasPerk = (level: number, id: PerkId): boolean => PERKS.some((p) => p.id === id && level >= p.level);
+export const nextPerk = (level: number) => PERKS.find((p) => p.level > level) ?? null;
+
+/**
+ * WebSocket close codes. The server sends loggedOut; the client relay sends
+ * refused and unreachable to tell the page why.
+ */
+export const CLOSE_CODES = { refused: 4001, unreachable: 4002, loggedOut: 4401 } as const;
+
+/** `GET /api/v1/info` */
+export interface ServerInfo {
+  app: "agent-office-server";
+  version: string;
+  protocol: number;
+  name: string;
+  /** Clients must log in with the office password. */
+  passwordRequired: boolean;
+}
+
+/** `POST /api/v1/login` body. 200 = right, 401 = wrong, 429 = too many tries. */
+export interface LoginRequest {
+  password: string;
+}
 
 // ─── Connector → server ──────────────────────────────────────────────────────
 
@@ -100,6 +166,8 @@ export type ConnectorEvent = HelloEvent | StatusEvent | SayEvent | TaskDoneEvent
 
 /** Body of `POST /api/v1/events`. */
 export interface EventBatch {
+  /** PROTOCOL_VERSION the connector was built against. */
+  protocol?: number;
   /** Stable connector name, e.g. "claude-code@build-box". Agent ids are scoped to it. */
   source: string;
   events: ConnectorEvent[];
