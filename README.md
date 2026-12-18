@@ -156,7 +156,7 @@ Upgrades are kept for good. XP is stored in `office.state.json`, so it survives 
 
 ### Client controls
 
-Click an agent and choose **Edit agent** on their card or profile. Type a name or randomise it, choose Male or Female, and randomise the appearance as often as you like. Gender guides future randomisations. **Save changes** updates the office for everyone and saves the profile in `office.yaml`. Temporary agents keep edits only for their visit. **Cancel** discards the preview.
+Click an agent, then click their portrait to open **Relationships**. Choose **Edit agent** next to **Back**. Type a name or randomise it, choose Male or Female, and randomise the appearance as often as you like. Gender guides future randomisations. **Save changes** updates the office for everyone and saves the profile in `office.yaml`. Temporary agents keep edits only for their visit. **Cancel** discards the preview.
 
 Drag to pan and scroll to zoom. Keys: `/` search, `f` fit, `n` names, `p` panel, `+`/`-` zoom, arrow keys pan, `Esc` deselect. URL options: `?tv` hides the controls (for a wall display) and `?hour=22` previews night lighting. The server is chosen when you start the client app with `--server`.
 

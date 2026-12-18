@@ -416,7 +416,7 @@ export class Panel {
     details.setAttribute("aria-label", details.title);
     details.append(portrait(p));
     details.onclick = () => { this.detailsId = p.id; this.renderCard(); card.scrollTop = 0; };
-    const parts: Node[] = [close, details, el("h2", "agent-name", p.name), el("p", "role", `${p.role || "Agent"}, level ${p.level}`), this.editButton(p)];
+    const parts: Node[] = [close, details, el("h2", "agent-name", p.name), el("p", "role", `${p.role || "Agent"}, level ${p.level}`)];
     if (p.ask) {
       const ask = el("div", "ask");
       ask.append(el("b", "", p.ask.title));
