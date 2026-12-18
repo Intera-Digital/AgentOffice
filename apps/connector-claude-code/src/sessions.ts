@@ -213,8 +213,9 @@ export class Sessions {
     // Same folder, same agent, so experience builds up across sessions.
     const cwd = h.cwd || "unknown";
     const project = base(cwd) || "home";
-    const id = this.claim(`${slug(project)}-${hash(cwd)}`);
-    s = { main: { id, task: null, last: "", state: "idle" }, project, seen: now, prompts: 0, subs: new Map(), delegated: [] };
+    const projectId = `${slug(project)}-${hash(cwd)}`;
+    const id = this.claim(projectId);
+    s = { main: { id, boss: id === projectId ? undefined : projectId, task: null, last: "", state: "idle" }, project, seen: now, prompts: 0, subs: new Map(), delegated: [] };
     this.sessions.set(h.session_id, s);
     out.push(this.hello(id, s, null));
     return s;
@@ -235,6 +236,7 @@ export class Sessions {
 
   private hello(id: string, s: Session, subType: string | Agent | null): ConnectorEvent {
     const type = typeof subType === "string" ? subType : subType ? id.split("/").pop()!.replace(/~\d+$/, "") : null;
+    const host = type ? s.main.id : s.main.boss;
     return {
       type: "agent.hello",
       agent: id,
@@ -242,7 +244,7 @@ export class Sessions {
       role: type ? `${type} helper` : `Claude Code · ${s.project}`,
       persona: personaFor(type),
       team: this.options.team,
-      ...(type ? { reportsTo: s.main.id, meetingHelper: true } : {}),
+      ...(host ? { reportsTo: host, meetingHelper: true, temporary: true } : {}),
     };
   }
 

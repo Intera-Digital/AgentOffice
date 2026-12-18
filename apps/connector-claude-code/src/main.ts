@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { APP_VERSION, OfficeConnector, PROTOCOL_VERSION, type ConnectorEvent } from "@agent-office/connector-sdk";
 import { defaultMode, hookUrl, hooksFor, read, userSettings, withHooks, without, write } from "./install.ts";
 import { Sessions, type Hook } from "./sessions.ts";
+import { startDesktop } from "./desktop.ts";
 
 const host = hostname().replace(/\.(local|lan|home)$/i, "");
 
@@ -27,10 +28,11 @@ Options:
   -u, --url <url>        the office server         [env AGENT_OFFICE_URL, default http://localhost:4300]
       --token <token>    office connector token    [env AGENT_OFFICE_TOKEN]
       --source <name>    connector name            [default claude-code@${host}]
-      --team <name>      office team for this machine's agents   [default ${host}]
+      --team <name>      office team for this machine's agents   [default Claude]
   -p, --port <port>      local port Claude Code posts to          [default 4319]
       --private          hide prompts, commands and file names; show only the kind of work
       --no-subagents     don't show subagents as helpers
+      --desktop-chat     also watch Claude Desktop Chat (macOS and Windows)
       --idle <minutes>   sessions with no activity this long leave the office   [default 60]
       --settings <file>  settings file for install/uninstall      [default ~/.claude/settings.json]
       --http             install hooks that post directly, instead of via curl. Claude Code then
@@ -45,10 +47,11 @@ const { values: args, positionals } = parseArgs({
     url: { type: "string", short: "u", default: process.env.AGENT_OFFICE_URL ?? "http://localhost:4300" },
     token: { type: "string", default: process.env.AGENT_OFFICE_TOKEN },
     source: { type: "string", default: `claude-code@${host}` },
-    team: { type: "string", default: host },
+    team: { type: "string", default: "Claude" },
     port: { type: "string", short: "p", default: "4319" },
     private: { type: "boolean" },
     "no-subagents": { type: "boolean" },
+    "desktop-chat": { type: "boolean", default: process.env.AGENT_OFFICE_CLAUDE_DESKTOP_CHAT === "1" },
     idle: { type: "string", default: "60" },
     settings: { type: "string", default: userSettings() },
     http: { type: "boolean" },
@@ -172,6 +175,10 @@ server.on("error", (err) => {
 });
 
 office.start();
+const stopDesktop = args["desktop-chat"] ? startDesktop({
+  url: officeUrl, token: args.token, team: args.team!,
+  source: args.source!.startsWith("claude-code@") ? `claude-chat@${args.source!.slice(12)}` : `${args.source}-chat`,
+}, log) : undefined;
 const sweeper = setInterval(() => send(sessions.sweep(Date.now())), 30_000);
 
 async function shutdown() {
@@ -179,7 +186,7 @@ async function shutdown() {
   server.close();
   office.stop();
   for (const id of sessions.present()) office.bye(id);
-  await office.flush();
+  await Promise.all([office.flush(), stopDesktop?.()]);
   process.exit(0);
 }
 process.on("SIGINT", shutdown);

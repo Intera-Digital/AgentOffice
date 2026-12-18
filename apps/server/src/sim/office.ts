@@ -1028,7 +1028,9 @@ export class Office {
     }
     for (const p of this.people.values()) {
       if (!p.meetingHost || (p.st !== "idle" && p.st !== "working")) continue;
-      const host = this.people.get(p.meetingHost);
+      const directHost = this.people.get(p.meetingHost);
+      // A helper spawned by a concurrent, deskless session joins the same room.
+      const host = directHost?.meetingHost ? this.people.get(directHost.meetingHost) : directHost;
       if (!host?.desk || (host.st !== "idle" && host.st !== "working")) continue;
       if (!parent.has(host.id)) parent.set(host.id, host.id);
       parent.set(p.id, host.id);
