@@ -35,7 +35,10 @@
     "portal:test": "bash scripts/portal-sim.sh --test",
     "portal:setup": "bash scripts/portal-sim.sh --setup",
     "portal:states": "bash scripts/portal-sim.sh --states \"$PWD/dist/portal/states.bmp\"",
-    "portal:flash": "bash scripts/build-portal.sh --flash"
+    "portal:flash": "bash scripts/build-portal.sh --flash",
+    "portal:ports": "bash scripts/build-portal.sh --ports",
+    "portal:monitor": "bash scripts/build-portal.sh --monitor",
+    "portal:verify": "bash scripts/build-portal.sh --verify"
   },
   "devDependencies": {
     "@napi-rs/canvas": "^1.2.1",

@@ -495,4 +495,6 @@ scripts/
 
 ## Agent Office Portal
 
-Run `npm run portal:sim` for the desktop simulator, `npm run portal:setup` for the QR pairing preview, or `npm run portal:build` to package firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. See the [Portal guide](apps/portal/README.md) for setup, demo and live modes, and flashing.
+The Portal runs on the 32 MB Waveshare ESP32-S3-Touch-AMOLED-1.75C. Run `npm run portal:sim` to preview it on a desktop or `npm run portal:setup` to try phone pairing with simulated credentials.
+
+For hardware, follow the [build and flashing guide](apps/portal/README.md#build-and-flash-from-source). Run `npm run portal:build` to package firmware without touching USB, then `npm run portal:ports` to identify the board. Use `npm run portal:flash -- PORT` with the actual serial port for updates that preserve pairing.
