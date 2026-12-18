@@ -25,7 +25,15 @@ const GROUPS: Array<[string, PersonStatus[]]> = [
 
 const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format((cents || 0) / 100);
 
+function portrait(p: Person) {
+  const avatar = canvas(18, 18);
+  ctx2d(avatar).drawImage(personSprite(p.id, p.look, 0, "stand", 0, false, false), -8, -5);
+  avatar.setAttribute("aria-hidden", "true");
+  return avatar;
+}
+
 export class Panel {
+  private detailsId?: string;
   private search = "";
   private rows = new Map<string, { button: HTMLButtonElement; name: HTMLElement; sub: HTMLElement; look: string }>();
   private headings = new Map<string, HTMLElement>();
@@ -173,9 +181,7 @@ export class Panel {
     let r = this.rows.get(p.id);
     if (!r || r.look !== look) {
       const button = el("button", "who");
-      const avatar = canvas(18, 18);
-      ctx2d(avatar).drawImage(personSprite(p.id, p.look, 0, "stand", 0, false, false), -8, -5);
-      avatar.setAttribute("aria-hidden", "true");
+      const avatar = portrait(p);
       const text = el("div");
       const name = el("b");
       const sub = el("span");
@@ -200,6 +206,7 @@ export class Panel {
   private renderCard(): void {
     const w = this.world;
     const card = $("#card");
+    if (this.renderer.selected !== this.detailsId || !w.people.has(this.detailsId ?? "")) this.detailsId = undefined;
     const slot = this.renderer.selectedRack;
     if (slot !== null && w.layout?.items.some(item => item.rack === slot)) {
       const site = w.monitors.find(m => m.slot === slot);
@@ -247,7 +254,30 @@ export class Panel {
       this.cardKey = "";
       return;
     }
-    const key = JSON.stringify([p.id, p.name, p.act, p.tool, p.st, p.ask, p.task, p.error, p.xp, p.spent, p.tie, p.ok, p.bad, p.done, p.traits]);
+    if (this.detailsId === p.id) {
+      const peers = [...w.people.values()].filter(q => !q.kind && q.id !== p.id)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const key = JSON.stringify(["relationships", p.id, p.name, p.relationships, peers.map(q => [q.id, q.name, q.look])]);
+      if (key === this.cardKey) return;
+      this.cardKey = key;
+      const back = el("button", "", "← Back");
+      back.onclick = () => { this.detailsId = undefined; this.renderCard(); };
+      const close = el("button", "x", "×");
+      close.setAttribute("aria-label", "Close");
+      close.onclick = () => this.renderer.select(null);
+      const list = el("ol", "relationships");
+      for (const q of peers) {
+        const score = p.relationships?.[q.id] ?? 0;
+        const item = el("li");
+        const value = el("b", score > 0 ? "positive" : score < 0 ? "negative" : "", score > 0 ? "+" + score : String(score));
+        item.append(portrait(q), el("span", "", q.name), value);
+        list.append(item);
+      }
+      card.replaceChildren(back, close, el("h2", "details-name", p.name), el("h3", "", "Relationships"),
+        el("p", "role", "−10 to +10 · 0 is neutral"), peers.length ? list : el("p", "", "No other agents in the office."));
+      return;
+    }
+    const key = JSON.stringify([p.id, p.name, p.look, p.act, p.tool, p.st, p.ask, p.task, p.error, p.xp, p.spent, p.tie, p.ok, p.bad, p.done, p.traits]);
     if (key === this.cardKey) return;
     this.cardKey = key;
 
@@ -307,7 +337,12 @@ export class Panel {
       row("", bar);
     } else if (p.spent) row("This month", money(p.spent));
 
-    const parts: Node[] = [close, el("h2", "", p.name), el("p", "role", `${p.role || "Agent"}, level ${p.level}`)];
+    const details = el("button", "profile");
+    details.title = "Agent details and relationships";
+    details.setAttribute("aria-label", details.title);
+    details.append(portrait(p));
+    details.onclick = () => { this.detailsId = p.id; this.renderCard(); card.scrollTop = 0; };
+    const parts: Node[] = [close, details, el("h2", "agent-name", p.name), el("p", "role", `${p.role || "Agent"}, level ${p.level}`)];
     if (p.ask) {
       const ask = el("div", "ask");
       ask.append(el("b", "", p.ask.title));

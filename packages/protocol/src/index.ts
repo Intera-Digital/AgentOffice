@@ -285,6 +285,8 @@ export interface PersonView {
   budget: number;
   since: number;
   url: string | null;
+  /** Mutual idle chat scores, from -10 to +10. Missing peers are neutral. */
+  relationships?: Record<string, number>;
   tie: { id: string; n: number } | null;
 }
 

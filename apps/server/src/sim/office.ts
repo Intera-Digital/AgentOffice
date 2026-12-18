@@ -68,6 +68,7 @@ export interface Record_ {
   ok: number;
   bad: number;
   ties: Record<string, number>;
+  relationships?: Record<string, number>;
   since: number;
 }
 
@@ -80,11 +81,13 @@ export interface SavedState {
   totals: Totals;
 }
 
+interface Conversation { first?: string }
+
 type Step =
   | { repaired: string }
   | { go: Point; raw?: boolean; mug?: boolean; carry?: boolean; rush?: boolean }
   | {
-      wait: number; pose?: Pose; dir?: number; icon?: Icon; talk?: boolean;
+      wait: number; pose?: Pose; dir?: number; icon?: Icon; talk?: boolean; conversation?: Conversation;
       /** Say exactly this (instead of a random line). */
       say?: string;
       carry?: boolean;
@@ -103,6 +106,7 @@ const CHECK_IN = 2;
 const RUSH = 2.2;
 
 interface Person extends Profile, Record_ {
+  conversation?: Conversation;
   id: string;
   /** Agents come from connectors; the manager and visitors are the office's own. */
   kind: "agent" | "manager" | "visitor" | "owner";
@@ -349,6 +353,7 @@ export class Office {
         ok: rec?.ok ?? 0,
         bad: rec?.bad ?? 0,
         ties: rec?.ties ?? {},
+        relationships: rec?.relationships ?? {},
         since: rec?.since ?? this.now,
         x: null, y: null, path: null, t0: 0, dir: 0, pose: "stand", icon: null, mug: false,
         q: [], until: 0, spot: null, desk: null,
@@ -646,7 +651,7 @@ export class Office {
   save(): SavedState {
     const records = { ...this.records };
     for (const p of this.people.values()) {
-      records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, since: p.since };
+      records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
     }
     return { version: 1, monitors: this.monitors, records, pods: this.pods, feed: this.feed, totals: this.totals };
   }
@@ -1255,15 +1260,16 @@ export class Office {
       case "cooler": {
         // Bring someone else who's at a loose end, if anyone is.
         const friend = this.pick([...this.people.values()].filter((o) =>
-          o !== p && o.st === "idle" && o.desk && !o.meeting && !o.checkIn && !o.act.startsWith("Chatting by")));
+          o !== p && o.st === "idle" && o.desk && !o.meeting && !o.checkIn && !o.act.startsWith("Chatting")));
         const other = friend ? this.near(friend, S.cooler.filter((c) => c !== spot)) : null;
         if (friend && other) {
           const face = (a: Point, b: Point) => (Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) ? (b[0] > a[0] ? 0 : 2) : b[1] > a[1] ? 1 : 3);
           const chat = between(10, 18);
-          this.queue(friend, `Chatting by the water cooler with ${p.name}`, [{ go: other }, { wait: chat, dir: face(other, spot!), icon: "dots", talk: true }]);
+          const conversation: Conversation = {};
+          this.queue(friend, `Chatting by the water cooler with ${p.name}`, [{ go: other }, { wait: chat, dir: face(other, spot!), icon: "dots", talk: true, conversation }]);
           friend.spot = other;
           act = `Chatting by the water cooler with ${friend.name}`;
-          steps = [{ go: spot! }, { wait: chat + 2, dir: face(spot!, other), icon: "dots", talk: true }];
+          steps = [{ go: spot! }, { wait: chat + 2, dir: face(spot!, other), icon: "dots", talk: true, conversation }];
         } else {
           act = "Getting some water";
           steps = [{ go: spot! }, { wait: 4, dir: 3, icon: "drop" }, { go: seat }, { wait: between(6, 12), pose: "sit", dir: 0 }];
@@ -1271,11 +1277,16 @@ export class Office {
         break;
       }
       case "chat": {
-        const others = [...this.people.values()].filter((o) => o !== p && o.desk && o.st !== "paused" && o.st !== "leaving");
+        const others = [...this.people.values()].filter((o) => o !== p && o.desk && o.st === "idle" && !o.meeting && !o.checkIn && o.act === "At their desk" && o.pose === "sit");
         if (!others.length) return this.queue(p, "At their desk", atDesk);
         const friend = this.pick(others);
+        const conversation: Conversation = {};
+        const duration = between(5, 9);
+        this.queue(friend, `Chatting to ${p.name}`, [
+          { wait: duration + 5, pose: "sit", dir: 0, icon: "dots", conversation },
+        ]);
         act = `Chatting to ${friend.name}`;
-        steps = [{ go: friend.desk!.side }, { wait: between(5, 9), dir: 3, icon: "dots", talk: true }];
+        steps = [{ go: friend.desk!.side }, { wait: duration, dir: 3, icon: "dots", talk: true, conversation }];
         break;
       }
       case "cat":
@@ -1333,6 +1344,7 @@ export class Office {
   }
 
   private next(p: Person): void {
+    p.conversation = undefined;
     const step = p.q.shift();
     if (!step) {
       p.until = FOREVER;
@@ -1363,7 +1375,7 @@ export class Office {
       this.people.delete(p.id);
       this.dirty.delete(p);
       this.gone.push(p.id);
-      this.records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, since: p.since };
+      this.records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
       return;
     }
     this.dirty.add(p);
@@ -1386,6 +1398,21 @@ export class Office {
       if (p.pose !== "stand") p.mug = false;
       if (step.carry != null) p.carry = step.carry;
       p.until = this.now + step.wait;
+      // Only the second arrival scores, and only while the first is still here.
+      if (step.conversation) {
+        p.conversation = step.conversation;
+        const other = this.people.get(step.conversation.first ?? "");
+        if (!other) step.conversation.first = p.id;
+        else if (other.conversation === p.conversation && other.until > this.now &&
+                 other.st === "idle" && p.st === "idle") {
+          const score = Math.max(-10, Math.min(10,
+            (p.relationships?.[other.id] ?? 0) + (this.random() < 0.7 ? 1 : -1)));
+          p.relationships = { ...p.relationships, [other.id]: score };
+          other.relationships = { ...other.relationships, [p.id]: score };
+          other.until = p.until;
+          this.dirty.add(other);
+        }
+      }
       if (step.say) this.speak(p, step.say);
       else if (step.talk && this.random() < 0.8) this.speak(p, this.line(p, p.st === "working" ? "work" : "chat"));
       if (step.give) {
@@ -1508,7 +1535,7 @@ export class Office {
       x: p.x ?? 0, y: p.y ?? 0, path: p.path, t0: p.t0, dir: p.dir, pose: p.pose, icon: flash ?? p.icon, mug: p.mug,
       seat: p.desk?.seat ?? null, st: p.st, act: p.act, tool: p.tool, task: p.task, ask: p.ask, error: p.error,
       say: p.say, sayT: p.sayT, level: levelFor(p.xp), xp: p.xp, done: p.done, ok: p.ok, bad: p.bad,
-      spent: p.spent, budget: p.budget, since: p.since, url: p.url, tie: tie ? { id: tie[0], n: tie[1] } : null,
+      relationships: p.relationships, spent: p.spent, budget: p.budget, since: p.since, url: p.url, tie: tie ? { id: tie[0], n: tie[1] } : null,
     };
   }
 
