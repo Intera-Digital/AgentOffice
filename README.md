@@ -492,3 +492,7 @@ scripts/
 ```
 
 `npm test` runs the tests and `npm run typecheck` runs the type checks. When you release, bump the version in the root `package.json` and in `packages/protocol` (`APP_VERSION`) together; `npm run package` refuses to build if they differ. Bump `PROTOCOL_VERSION` only for wire changes that older apps would misread.
+
+## Agent Office Portal
+
+Run `npm run portal:sim` for the desktop simulator, `npm run portal:setup` for the QR pairing preview, or `npm run portal:build` to package firmware for the Waveshare ESP32-S3-Touch-AMOLED-1.75C. See the [Portal guide](apps/portal/README.md) for setup, demo and live modes, and flashing.

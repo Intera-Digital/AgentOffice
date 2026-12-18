@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Office Portal</title>
+<style>
+body{background:#11161b;color:#f6f7f5;font:16px/1.45 system-ui;margin:6vh auto;padding:0 22px;max-width:420px}
+h1{font-size:26px;margin-bottom:0}p{color:#bac5cc}label{display:block;margin:18px 0}
+input,button{display:block;box-sizing:border-box;width:100%;font:inherit;padding:12px;border-radius:9px;margin-top:6px}
+input{background:#1a242b;border:1px solid #51606b;color:white}button{background:#76e9ac;color:#11251b;border:0;font-weight:650}
+small{color:#c5cdd3}#result{color:#ffcb75}
+</style>
+<h1>Agent Office Portal</h1>
+<p>Connect the display to your office. Stay on the Portal network until you save.</p>
+<form id="setup" method="post" autocomplete="off">
+<label>2.4 GHz Wi-Fi name<input required name="ssid" maxlength="32" autocapitalize="none" spellcheck="false"></label>
+<label>Wi-Fi password<input name="key" type="password" minlength="8" maxlength="63"></label>
+<label>Office server URL<input required name="url" type="url" placeholder="http://192.168.1.50:4300" maxlength="512" autocapitalize="none"></label>
+<small>Use the server address, not localhost. Prefer HTTPS. HTTP sends the viewer password in clear text.</small>
+<label>Viewer password<input name="password" type="password" maxlength="256"></label>
+<button>Save and restart</button><p id="result" role="status"></p>
+</form>
+<script>
+const form=document.querySelector('form'), result=document.querySelector('#result');
+form.onsubmit=async e=>{
+  e.preventDefault();
+  const button=form.querySelector('button');
+  button.disabled=true;
+  try {
+    const response=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json','X-Portal-Setup':'1'},
+      body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+    result.textContent=await response.text();
+    if(response.ok){form.reset();return}
+  } catch {result.textContent='Connection interrupted. Check the display before retrying.'}
+  button.disabled=false;
+};
+</script></html>

@@ -93,10 +93,22 @@ export function createHttpServer({ hub, office, log, now, tls }: HttpOptions): H
         }
         case "/api/v1/health":
           return json(res, 200, { ok: true, agents: office.ids().length, clients: wss.clients.size });
+        case "/api/v1/portal":
         case "/api/v1/agents": {
           const verdict = guard.check(req, bearer(req));
           if (verdict !== "ok") return json(res, verdict === "locked" ? 429 : 401, { ok: false, error: REFUSAL[verdict] });
           const init = office.init(hub.sourceViews());
+          if (url.pathname === "/api/v1/portal") {
+            const agents = init.people.filter(p => !p.kind && p.st !== "leaving");
+            res.setHeader("Cache-Control", "no-store");
+            return json(res, 200, {
+              total: agents.length,
+              agents: agents.slice(0, 128).map(p => ({
+                id: p.id, name: p.name, state: p.st, look: p.look, level: p.level, done: p.ok,
+                task: (p.ask?.title || p.task?.title || p.act).slice(0, 100),
+              })),
+            });
+          }
           return json(res, 200, {
             agents: init.people.map(({ id, name, source, team, role, st, act, level }) => ({ id, name, source, team, role, status: st, activity: act, level })),
             sources: init.sources,
