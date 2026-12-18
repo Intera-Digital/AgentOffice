@@ -120,6 +120,8 @@ export interface HelloEvent {
   team?: string;
   /** Another agent id from the same source. */
   reportsTo?: string;
+  /** Meet with the reporting agent without reserving a desk. */
+  meetingHelper?: boolean;
   url?: string;
   /**
    * A one-off agent, such as a CI runner that does a single job and is thrown

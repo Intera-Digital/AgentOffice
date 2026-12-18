@@ -1,9 +1,10 @@
 // Bundles the browser UI into ui/dist: index.html, main.js, main.css and fonts.
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 
 const watch = process.argv.includes("--watch");
-const here = (p) => new URL(p, import.meta.url).pathname;
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 
 rmSync(here("ui/dist"), { recursive: true, force: true });
 mkdirSync(here("ui/dist"), { recursive: true });

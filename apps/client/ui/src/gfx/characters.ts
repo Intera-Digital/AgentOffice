@@ -17,12 +17,14 @@ export function clearPeopleCache(): void {
 export interface Extras {
   /** Carrying a parcel in both arms. */
   carry?: boolean;
+  customArms?: boolean;
+  feetUp?: boolean;
   /** Seasonal headwear. */
   santa?: boolean;
 }
 
 export function personSprite(id: string, look: Look, dir: number, pose: Pose, frame: number, blink: boolean, mug: boolean, extras: Extras = {}): HTMLCanvasElement {
-  const key = `${id}|${dir}|${pose}|${frame}|${blink}|${mug}|${extras.carry ? 1 : 0}${extras.santa ? 1 : 0}`;
+  const key = `${!!extras.customArms}|${!!extras.feetUp}|${id}|${dir}|${pose}|${frame}|${blink}|${mug}|${extras.carry ? 1 : 0}${extras.santa ? 1 : 0}`;
   const hit = people.get(key);
   if (hit) return hit;
   if (people.size > 6000) people.clear();
@@ -42,8 +44,8 @@ export function personSprite(id: string, look: Look, dir: number, pose: Pose, fr
   // Legs.
   if (seated) {
     px(-4, -11, 9, 4, L.pants);
-    px(2, -9, 3, 6, L.pants);
-    px(2, -4, 5, 2, "#2a1d1c");
+    if (!extras.feetUp) px(2, -9, 3, 6, L.pants);
+    if (!extras.feetUp) px(2, -4, 5, 2, "#2a1d1c");
   } else {
     const left = pose === "walk" ? [0, -2, 0, 0][frame] : 0;
     const right = pose === "walk" ? [0, 0, 0, -2][frame] : 0;
@@ -58,7 +60,9 @@ export function personSprite(id: string, look: Look, dir: number, pose: Pose, fr
   px(-5, body, 10, 11, L.shirt);
   px(2, body, 3, 11, L.shirt2);
   px(-5, body + 9, 10, 2, L.shirt2);
-  if (pose === "type") {
+  if (extras.customArms) {
+    // The idle renderer draws articulated arms over this sprite.
+  } else if (pose === "type") {
     px(-6, body + 2, 3, 5, L.shirt);
     px(-4, body + 6 + (frame % 2), 7, 2, L.shirt);
     px(3, body + 6 + (frame % 2), 3, 2, L.skin);

@@ -50,6 +50,7 @@ export interface Profile {
   team: string;
   lead: boolean;
   boss: string | null;
+  meetingHost?: string;
   look: Look;
   traits: string[];
   likes: Record<Activity, number>;
@@ -357,7 +358,7 @@ export class Office {
         // Newcomers check in at reception; a crowd arriving at once (a connector's
         // whole roster) mostly doesn't, so three at a time do and the rest go straight in.
         kind: "agent", pace: 1, carry: false, rushUntil: 0, nextEmote: 0, dropAt: 0,
-        checkIn: this.started && [...this.people.values()].filter((o) => o.checkIn).length < 3,
+        checkIn: !profile.meetingHost && this.started && [...this.people.values()].filter((o) => o.checkIn).length < 3,
       };
       this.people.set(id, p);
       if (this.started) this.post("hired", p, rec ? `${p.name} is back` : `${p.name} joined`);
@@ -367,7 +368,7 @@ export class Office {
         p.st = "idle";
         reseat = true;
       }
-      if (p.team !== profile.team || p.lead !== profile.lead) reseat = true;
+      if (p.team !== profile.team || p.lead !== profile.lead || p.meetingHost !== profile.meetingHost) reseat = true;
       if (JSON.stringify([p.name, p.look, p.traits, p.role, p.url, p.boss]) !==
           JSON.stringify([profile.name, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
         this.dirty.add(p);
@@ -685,6 +686,7 @@ export class Office {
     const present = [...this.people.values()].filter((p) => p.st !== "leaving");
     const teams = new Map<string, Person[]>();
     for (const p of present) {
+      if (p.meetingHost) continue;
       const team = p.team || p.source;
       (teams.get(team) ?? teams.set(team, []).get(team)!).push(p);
     }
@@ -695,9 +697,10 @@ export class Office {
     // until they're gone for good. Someone who's here but moved team gives up
     // their old desk for one in their new team's pod.
     const teamOf = new Map(present.map((p) => [p.id, p.team || p.source]));
+    const helpers = new Set(present.filter((p) => p.meetingHost).map((p) => p.id));
     for (const team of Object.keys(this.pods)) if (!teams.has(team)) teams.set(team, []);
     for (const [team, members] of teams) {
-      const slots = (this.pods[team]?.slots ?? []).map((s) => (s && (teamOf.get(s) ?? team) === team ? s : null));
+      const slots = (this.pods[team]?.slots ?? []).map((s) => (s && !helpers.has(s) && (teamOf.get(s) ?? team) === team ? s : null));
       members.sort((a, b) => Number(b.lead) - Number(a.lead) || a.since - b.since || (a.id < b.id ? -1 : 1));
       for (const m of members) {
         if (slots.includes(m.id)) continue;
@@ -720,7 +723,7 @@ export class Office {
 
     // Rooms for everyone with a desk, here or not, so the office keeps its shape while they're out.
     const desked = Object.values(pods).reduce((n, pod) => n + pod.slots.filter(Boolean).length, 0);
-    const layout = buildLayout(inputs, roomsFor(Math.max(present.length, desked)), { season: this.season, reception: !!this.managerProfile, savedSites: this.monitors.length });
+    const layout = buildLayout(inputs, roomsFor(Math.max(present.length - helpers.size, desked)), { season: this.season, reception: !!this.managerProfile, savedSites: this.monitors.length });
     const shape = JSON.stringify([layout.W, layout.D, layout.items, layout.pods]);
     const changed = shape !== this.shape;
     if (changed) this.layoutChanged = true;
@@ -756,12 +759,12 @@ export class Office {
       }
       if (p.st === "leaving") {
         if (changed) this.behave(p);
-      } else if (moved || changed) {
+      } else if (moved || changed || p.x == null) {
         this.behave(p, true);
       }
     }
 
-    if (changed) this.regroup();
+    this.regroup();
 
     const petCount = this.pet !== "none" && this.people.size ? Math.min(6, 1 + Math.floor(this.people.size / 25)) : 0;
     const kindAt = (i: number): "cat" | "dog" => (this.pet === "both" ? (i % 2 ? "dog" : "cat") : this.pet === "dog" ? "dog" : "cat");
@@ -1023,6 +1026,13 @@ export class Office {
     for (const p of this.people.values()) {
       if (p.desk && (p.st === "working" || (p.st === "idle" && inHandoff.has(p.id)))) parent.set(p.id, p.id);
     }
+    for (const p of this.people.values()) {
+      if (!p.meetingHost || (p.st !== "idle" && p.st !== "working")) continue;
+      const host = this.people.get(p.meetingHost);
+      if (!host?.desk || (host.st !== "idle" && host.st !== "working")) continue;
+      if (!parent.has(host.id)) parent.set(host.id, host.id);
+      parent.set(p.id, host.id);
+    }
     const byTask = new Map<string, string>();
     for (const id of parent.keys()) {
       const p = this.people.get(id)!;
@@ -1053,7 +1063,10 @@ export class Office {
       else fresh.push(members);
     }
     for (const members of fresh) {
-      const desks = members.map((id) => this.people.get(id)!.desk!.seat);
+      const desks = members.flatMap((id) => {
+        const seat = this.people.get(id)?.desk?.seat;
+        return seat ? [seat] : [];
+      });
       const cx = desks.reduce((s, d) => s + d[0], 0) / desks.length;
       const cy = desks.reduce((s, d) => s + d[1], 0) / desks.length;
       const room = rooms
@@ -1119,8 +1132,9 @@ export class Office {
     const L = this.layout;
     if (p.st === "leaving") return this.queue(p, "Leaving", [{ go: L.lift }, { end: true }]);
     const seat = p.desk?.seat;
-    if (!seat) return;
-    const sit = (extra: Partial<Extract<Step, { wait: number }>> = {}): Step[] => [{ go: seat }, { wait: FOREVER, pose: "sit", dir: 0, ...extra }];
+    if (!seat && !p.meetingHost) return;
+    const fallback = seat ?? this.people.get(p.meetingHost!)?.desk?.side ?? L.lift;
+    const sit = (extra: Partial<Extract<Step, { wait: number }>> = {}): Step[] => [{ go: fallback }, { wait: FOREVER, pose: seat ? "sit" : "stand", dir: 0, ...extra }];
 
     if (p.id === "@ops") {
       const job = this.monitors.find(m => m.id === this.repairing && m.state === "repairing") ??
@@ -1147,6 +1161,8 @@ export class Office {
       ]);
       return;
     }
+
+    if (!seat && (p.st === "idle" || p.st === "working")) return this.queue(p, "Waiting to meet", sit());
 
     switch (p.st) {
       case "working":

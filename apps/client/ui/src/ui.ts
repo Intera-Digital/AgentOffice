@@ -108,7 +108,7 @@ export class Panel {
     );
 
     $("#sites").hidden = !w.monitors.length;
-    $("#sites ul").replaceChildren(...w.monitors.map(m => el("li", "", `Rack ${1 + m.slot} · ${m.name} · ${m.state === "repairing" ? "up, awaiting repair" : m.state}`)));
+    $("#sites ul").replaceChildren(...w.monitors.map(m => el("li", m.state === "down" ? "hot" : "", `Rack ${1 + m.slot} · ${m.name} · ${m.state === "repairing" ? "up, awaiting repair" : m.state}`)));
 
     // Connector status.
     const note = $("#source");

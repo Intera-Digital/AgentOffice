@@ -40,6 +40,7 @@ export class Hub {
 
   /** One-off agents (HelloEvent.temporary): not in office.yaml. */
   private readonly temporary = new Map<string, AgentConfig>();
+  private readonly meetingHosts = new Map<string, string>();
 
   constructor(store: ConfigStore, office: Office, log: Logger) {
     this.store = store;
@@ -190,6 +191,9 @@ export class Hub {
     }
     this.sources.get(source)?.agents.add(key);
     if (cfg.hidden) return true;
+    if (hello?.meetingHelper === true && typeof hello.reportsTo === "string") {
+      this.meetingHosts.set(key, agentKey(source, hello.reportsTo));
+    }
     this.office.admit(key, this.profile(key, cfg));
     return true;
   }
@@ -198,6 +202,7 @@ export class Hub {
   private leave(source: string, key: string, gone = false): void {
     this.sources.get(source)?.agents.delete(key);
     const temporary = this.temporary.delete(key);
+    this.meetingHosts.delete(key);
     this.office.dismiss(key, gone || temporary);
   }
 
@@ -252,6 +257,7 @@ export class Hub {
       team: cfg.team ?? cfg.source,
       lead: !!cfg.lead,
       boss: cfg.reportsTo ?? null,
+      meetingHost: this.meetingHosts.get(key),
       look: resolveLook(key, cfg.look),
       traits: traits.slice(0, 4),
       likes: likesFor(traits, cfg.likes),

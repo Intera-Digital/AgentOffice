@@ -384,6 +384,23 @@ function settle(office: Office, from: number, seconds = 60) {
   return { people, inRoom };
 }
 
+test("a deskless helper meets their idle host and leaves the host's desk reserved", () => {
+  const { hub, office } = setup();
+  office.tick(1000);
+  hub.ingest({ source: "cc", events: [
+    { type: "agent.hello", agent: "main", name: "Main" },
+    { type: "agent.hello", agent: "helper", reportsTo: "main", meetingHelper: true },
+  ] }, 1000);
+  const { inRoom, people } = settle(office, 1000);
+  assert.ok(inRoom("cc:main"));
+  assert.equal(inRoom("cc:helper"), inRoom("cc:main"));
+  assert.equal(people.find(p => p.id === "cc:helper")?.seat, null);
+  assert.ok(!office.init().layout.items.some(item => item.k === "desk" && item.agent === "cc:helper"));
+  hub.ingest({ source: "cc", events: [{ type: "agent.bye", agent: "helper" }] }, 1061);
+  assert.equal(settle(office, 1061).inRoom("cc:main"), null);
+  assert.ok(office.init().layout.items.some(item => item.k === "desk" && item.agent === "cc:main"));
+});
+
 test("agents working together meet in a room, then go back to their desks", () => {
   const { hub, office } = setup();
   office.tick(1000);
