@@ -18,6 +18,24 @@ import { World } from "./world.ts";
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const params = new URLSearchParams(location.search);
 
+interface UpdateInfo { current: string; latest: string; available: boolean; url: string }
+
+async function showAvailableUpdate(): Promise<void> {
+  try {
+    const response = await fetch("/update.json");
+    if (!response.ok) return;
+    const update = await response.json() as UpdateInfo;
+    if (!update.available) return;
+    const notice = $<HTMLAnchorElement>("#update");
+    notice.href = update.url;
+    notice.dataset.tip = `Update available: v${update.latest} (you have v${update.current})`;
+    notice.setAttribute("aria-label", notice.dataset.tip);
+    notice.hidden = false;
+  } catch {
+    // Being offline or rate-limited should leave the optional notice hidden.
+  }
+}
+
 let panel: Panel | undefined;
 let renderer: Renderer | undefined;
 
@@ -111,3 +129,4 @@ addEventListener("keydown", (e) => {
 });
 
 document.fonts?.ready.then(() => panel?.invalidate());
+if (!params.has("tv")) void showAvailableUpdate();

@@ -490,7 +490,7 @@ The workflow tests the selected commit, builds and checks the version of each ex
 
 Each app archive includes the server, desktop client, dummy connector and Claude Code, Paperclip and GitHub connectors. Native apps are not notarized or publisher-signed.
 
-The input version is applied in disposable build checkouts. The tagged source keeps its development version and wire protocol. To reproduce a release locally, check out the tag in a clean working copy and run `node scripts/release-version.mjs 1.2.3 --stamp` with that release's version before installing dependencies and building. This edits the manifests, lockfile, shared app version and ESP-IDF version file.
+The input version is applied in disposable build checkouts. The tagged source keeps its development version and wire protocol. To reproduce a release locally, check out the tag in a clean working copy and run `node scripts/release-version.mjs 1.2.3 --stamp` with that release's version before installing dependencies and building. This edits the manifests, lockfile, shared app version and ESP-IDF version file. The client compares that stamped shared version with the repository's release tags and shows a small update notice in its top bar when a newer version exists.
 
 ### Writing a connector
 
