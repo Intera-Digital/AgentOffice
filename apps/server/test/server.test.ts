@@ -138,14 +138,16 @@ test("startup replaces legacy personalities once and preserves current tags and 
 });
 
 test("conversation odds reflect both personalities regardless of arrival order", () => {
-  assert.equal(conversationPercent(["Custom"], ["Custom"]), 70);
+  assert.equal(conversationPercent([], []), 50);
+  assert.equal(conversationPercent(["Custom"], ["Custom"]), 50);
   for (const tag of Object.keys(TRAITS)) {
-    assert.notEqual(conversationPercent([tag], []), 70, tag);
+    assert.notEqual(conversationPercent([tag], []), 50, tag);
   }
-  assert.equal(conversationPercent(["Quiet"], ["Loud"]), 50);
-  assert.equal(conversationPercent(["Loud"], ["Quiet"]), 50);
-  assert.equal(conversationPercent(["Lazy"], ["Lazy"]), 66);
-  assert.equal(conversationPercent(["Friendly", "Patient"], ["Patient", "Friendly"]), 95);
+  assert.equal(conversationPercent(["Quiet"], ["Loud"]), 30);
+  assert.equal(conversationPercent(["Loud"], ["Quiet"]), 30);
+  assert.equal(conversationPercent(["Lazy"], ["Lazy"]), 46);
+  assert.equal(conversationPercent(["Friendly", "Patient"], ["Patient", "Friendly"]), 75);
+  assert.equal(conversationPercent(["Grumpy", "Loud"], ["Lazy", "Quiet"]), 25);
 });
 
 test("palette names and hex colours resolve; partial looks are filled in", () => {
