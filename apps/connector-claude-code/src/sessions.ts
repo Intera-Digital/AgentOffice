@@ -242,7 +242,7 @@ export class Sessions {
       role: type ? `${type} helper` : `Claude Code · ${s.project}`,
       persona: personaFor(type),
       team: this.options.team,
-      ...(type ? { reportsTo: s.main.id } : {}),
+      ...(type ? { reportsTo: s.main.id, meetingHelper: true } : {}),
     };
   }
 
