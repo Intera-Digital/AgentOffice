@@ -639,6 +639,29 @@ test("idle agents chat by the water cooler", () => {
   assert.ok(chatted);
 });
 
+for (const activity of ["cooler", "chat"]) {
+  test(`idle ${activity} conversations score once for both agents and persist`, () => {
+    const likes = (choice: string) => "{ " + ["desk", "coffee", "window", "chat", "read", "board", "cat", "nap", "cooler"]
+      .map(key => key + ": " + (key === choice ? 9 : 0)).join(", ") + " }";
+    const { hub, office } = staffed(`agents:
+  cc:a: { name: Ada, likes: ${likes(activity)} }
+  cc:b: { name: Bo, likes: ${likes("desk")} }
+`, { manager: null });
+    hub.ingest({ source: "cc", events: [{ type: "agent.hello", agent: "a" }, { type: "agent.hello", agent: "b" }] }, 1000);
+    for (let t = 1000; t < 1200; t += 0.25) {
+      office.tick(t);
+      const score = find(office, "cc:a")?.relationships?.["cc:b"];
+      if (score === undefined) continue;
+      assert.equal(Math.abs(score), 1);
+      assert.equal(find(office, "cc:b")?.relationships?.["cc:a"], score);
+      run(office, t + 0.25, 3);
+      assert.equal(office.save().records["cc:a"].relationships?.["cc:b"], score);
+      return;
+    }
+    assert.fail("No conversation scored");
+  });
+}
+
 test("pets are cats, dogs, both or none", () => {
   const kinds = (pet: OfficeSettings["pet"]) => {
     const { hub, office } = staffed(undefined, { pet });

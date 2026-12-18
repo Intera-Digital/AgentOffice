@@ -86,3 +86,12 @@ dd{margin:0;overflow-wrap:anywhere}
 #login input:focus-visible,#login button:focus-visible{outline:3px solid #2a7de1;outline-offset:2px}
 #login button{font:inherit;font-weight:700;padding:7px 12px;border:2px solid var(--ink);background:#ffd9a0;cursor:pointer;margin-top:4px}
 #login button:disabled{opacity:.6;cursor:progress}
+#card .profile{position:absolute;right:50px;top:8px;width:36px;padding:0;justify-content:center}
+#card .agent-name{padding-right:84px;min-height:34px}
+#card .details-name{margin:12px 0}
+.profile canvas,.relationships canvas{width:30px;height:30px;image-rendering:pixelated}
+.relationships{margin-top:10px}
+.relationships li{display:grid;grid-template-columns:30px 1fr auto;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--paper2);overflow-wrap:anywhere}
+.relationships b{font-variant-numeric:tabular-nums;color:var(--soft)}
+.relationships .positive{color:var(--teal)}
+.relationships .negative{color:var(--red)}
