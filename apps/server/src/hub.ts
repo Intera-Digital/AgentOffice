@@ -23,6 +23,11 @@ import type { Office, OfficeSettings, Profile } from "./sim/office.ts";
 import type { Logger } from "./util/log.ts";
 
 const OPS: AgentConfig = { name: "Sam", source: "Facilities", role: "Site reliability engineer", persona: "ops", team: "Operations" };
+// Older Paperclip registrations only recorded the source and display name.
+function nameLocked(key: string, cfg: AgentConfig): boolean {
+  return cfg.nameLocked ?? (cfg.source.toLowerCase() === "paperclip" && cfg.name !== key.slice(key.indexOf(":") + 1));
+}
+
 const MAX_EVENTS = 1000;
 const NAME = /^[\w.@:/-]{1,120}$/;
 
@@ -168,16 +173,19 @@ export class Hub {
   /** Make sure an agent is in office.yaml and in the office. False if refused. */
   private admit(source: string, key: string, hello?: HelloEvent): boolean {
     let cfg = this.config.agents[key] ?? this.temporary.get(key);
+    const suppliedName = typeof hello?.name === "string" ? hello.name.trim().slice(0, 60) : undefined;
+    const paperclip = source.toLowerCase() === "paperclip";
     if (!cfg) {
       if (!this.config.connectors.autoRegister) return false;
       cfg = generateAgent(key, {
         source,
-        name: typeof hello?.name === "string" ? hello.name.slice(0, 60) : undefined,
+        name: suppliedName,
         role: typeof hello?.role === "string" ? hello.role.slice(0, 60) : undefined,
         team: typeof hello?.team === "string" ? hello.team.slice(0, 60) : undefined,
         persona: typeof hello?.persona === "string" ? hello.persona : undefined,
         personas: this.config.personas,
       });
+      if (paperclip || hello?.nameLocked === true) cfg.nameLocked = !!suppliedName;
       if (typeof hello?.reportsTo === "string") cfg.reportsTo = agentKey(source, hello.reportsTo);
       if (hello?.uniqueName === true) {
         const taken = new Set([...Object.values(this.config.agents), ...this.temporary.values()].map(a => a.name));
@@ -191,6 +199,9 @@ export class Hub {
         this.store.register(key, cfg);
         this.log.info(`Registered ${key} as ${cfg.name} in office.yaml`);
       }
+    } else if (suppliedName && (paperclip || hello?.nameLocked === true)) {
+      if (this.temporary.has(key)) cfg.nameLocked = true;
+      else this.store.lockName(key);
     }
     this.sources.get(source)?.agents.add(key);
     if (cfg.hidden) return true;
@@ -255,6 +266,7 @@ export class Hub {
     return {
       persona,
       name: cfg.name,
+      nameLocked: nameLocked(key, cfg),
       gender: cfg.gender,
       temporary: this.temporary.has(key) || undefined,
       source: cfg.source,
@@ -275,13 +287,15 @@ export class Hub {
 
   editAgent(edit: EditAgent): string | undefined {
     const { id, gender, look } = edit;
-    const name = typeof edit.name === "string" ? edit.name.trim() : "";
-    if (!name || name.length > 60 || /[\x00-\x1f\x7f]/.test(name)) return "Enter a name of 1–60 characters.";
     if (gender !== undefined && gender !== "male" && gender !== "female") return "Choose Male or Female.";
     if (look !== undefined && !validAppearance(look)) return "Invalid appearance.";
     const base = this.config.agents[id] ?? this.temporary.get(id) ?? (id === "@ops" ? OPS : undefined);
     if (!base || !this.office.has(id)) return "This agent is no longer online.";
-    const fields = { name, ...(gender && { gender }), ...(look && { look }) };
+    const locked = nameLocked(id, base);
+    if (locked && edit.name !== base.name) return "This name is managed by Paperclip.";
+    const name = typeof edit.name === "string" ? edit.name.trim() : "";
+    if (!locked && (!name || name.length > 60 || /[\x00-\x1f\x7f]/.test(name))) return "Enter a name of 1–60 characters.";
+    const fields = { name: locked ? base.name : name, ...(gender && { gender }), ...(look && { look }) };
     const updated = { ...base, ...fields };
     if (this.temporary.has(id)) this.temporary.set(id, updated);
     else {

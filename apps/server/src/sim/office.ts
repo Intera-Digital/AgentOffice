@@ -44,6 +44,7 @@ const clip = (value: unknown, max: number): string => {
 
 /** Everything the office needs to know to dress and seat an agent. */
 export interface Profile {
+  nameLocked?: boolean;
   gender?: PersonView["gender"];
   temporary?: boolean;
   name: string;
@@ -387,8 +388,8 @@ export class Office {
         reseat = true;
       }
       if (p.team !== profile.team || p.lead !== profile.lead || p.meetingHost !== profile.meetingHost) reseat = true;
-      if (JSON.stringify([p.name, p.gender, p.look, p.traits, p.role, p.url, p.boss]) !==
-          JSON.stringify([profile.name, profile.gender, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
+      if (JSON.stringify([p.name, p.nameLocked, p.gender, p.look, p.traits, p.role, p.url, p.boss]) !==
+          JSON.stringify([profile.name, profile.nameLocked, profile.gender, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
         this.dirty.add(p);
       }
       Object.assign(p, profile);
@@ -1567,7 +1568,7 @@ export class Office {
       ...(p.pace !== 1 ? { pace: p.pace } : {}),
       ...(p.carry ? { carry: true } : {}),
       ...(p.kind === "agent" || p.kind === "manager" ? { persona: p.persona.label } : {}),
-      gender: p.gender, temporary: p.temporary,
+      nameLocked: p.nameLocked, gender: p.gender, temporary: p.temporary,
       id: p.id, name: p.name, source: p.source, role: p.role, team: p.team || p.source, look: p.look, traits: p.traits,
       x: p.x ?? 0, y: p.y ?? 0, path: p.path, t0: p.t0, dir: p.dir, pose: p.pose, icon: flash ?? p.icon, mug: p.mug,
       seat: p.desk?.seat ?? null, st: p.st, act: p.act, tool: p.tool, task: p.task, ask: p.ask, error: p.error,

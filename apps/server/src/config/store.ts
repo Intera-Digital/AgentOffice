@@ -231,6 +231,15 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
     this.scheduleWrite();
   }
 
+  /** Remember connector ownership even on a subsequent presence-only reconnect. */
+  lockName(key: string): void {
+    const agent = this.config.agents[key];
+    if (!agent || agent.nameLocked) return;
+    this.doc.setIn(["agents", key, "nameLocked"], true);
+    agent.nameLocked = true;
+    this.scheduleWrite();
+  }
+
   /** Commit just the edited fields, preserving comments and pending registrations. */
   editAgent(key: string, fields: Pick<AgentConfig, "name" | "gender" | "look">, base: AgentConfig): void {
     if (this.invalidFile || readFileSync(this.path, "utf8") !== this.lastWritten) {

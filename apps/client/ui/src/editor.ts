@@ -39,6 +39,11 @@ export function agentEditor(p: PersonView, send: (edit: EditAgent) => boolean, b
     </div>`;
   const name = form.querySelector<HTMLInputElement>("#agent-name")!;
   name.value = p.name;
+  if (p.nameLocked) {
+    name.readOnly = true;
+    form.querySelector("label")!.textContent = "Name · Managed by Paperclip";
+    form.querySelector<HTMLButtonElement>(".shuffle-name")!.hidden = true;
+  }
   form.querySelector<HTMLElement>(".role")!.hidden = !p.temporary;
   const error = form.querySelector<HTMLElement>(".edit-error")!;
   const preview = form.querySelector<HTMLElement>(".preview")!;
@@ -62,7 +67,7 @@ export function agentEditor(p: PersonView, send: (edit: EditAgent) => boolean, b
     draw();
   };
   form.querySelector<HTMLButtonElement>(".shuffle-name")!.onclick = () => {
-    name.value = randomName(name.value, gender);
+    if (!p.nameLocked) name.value = randomName(name.value, gender);
   };
   form.querySelector<HTMLButtonElement>(".cancel")!.onclick = back;
   form.onkeydown = e => {
@@ -84,12 +89,12 @@ export function agentEditor(p: PersonView, send: (edit: EditAgent) => boolean, b
       name.focus();
       return;
     }
-    if (!send({ t: "editAgent", id: p.id, name: name.value.trim(), gender, look: appearance })) {
+    if (!send({ t: "editAgent", id: p.id, name: p.nameLocked ? p.name : name.value.trim(), gender, look: appearance })) {
       return finish("Offline. Reconnect and try again.");
     }
     error.textContent = "Saving…";
     for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")) control.disabled = true;
     timer = setTimeout(() => finish("Save not confirmed. Check your connection and try again."), 8000);
   };
-  return { id: p.id, form, finish, get saving() { return timer !== undefined; } };
+  return { id: p.id, nameLocked: p.nameLocked, form, finish, get saving() { return timer !== undefined; } };
 }

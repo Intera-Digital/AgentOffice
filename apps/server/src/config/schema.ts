@@ -25,6 +25,7 @@ export interface LookConfig {
 }
 
 export interface AgentConfig {
+  nameLocked?: boolean;
   gender?: Gender;
   name: string;
   source: string;
@@ -260,6 +261,7 @@ function normaliseAgent(key: string, a: Record<string, unknown>, warn: (msg: str
     source,
   };
   for (const f of ["role", "team", "reportsTo", "firstSeen", "persona"] as const) if (typeof a[f] === "string") out[f] = a[f] as string;
+  if (typeof a.nameLocked === "boolean") out.nameLocked = a.nameLocked;
   if (a.gender === "male" || a.gender === "female") out.gender = a.gender;
   if (a.lead === true) out.lead = true;
   if (a.hidden === true) out.hidden = true;

@@ -20,6 +20,7 @@ test("agents arrive with team, role, manager and a link back to Paperclip", () =
   const m = new PaperclipMapper("http://pc:3100/");
   const events = m.update(snap({ agents: [agent("ceo", { role: "ceo" }), agent("eng", { reportsTo: "ceo", title: "Backend engineer" })] }));
   const hello = of(events, "agent.hello").find((e) => e.agent === "eng")!;
+  assert.equal(hello.nameLocked, true);
   assert.equal(hello.team, "Engineering");
   assert.equal(hello.role, "Backend engineer");
   assert.equal(hello.reportsTo, "ceo");

@@ -1035,3 +1035,39 @@ test("temporary agent edits survive another hello without registering the agent"
   assert.equal(office.init().people[0].temporary, true);
   assert.equal(store.config.agents["dm:tmp"], undefined);
 });
+
+test("Paperclip names stay locked across presence reports while appearance and gender remain editable", () => {
+  const { hub, office, store, path } = setup("agents:\n  paperclip:a:\n    name: Ada\n  custom:b:\n    name: Bea\n");
+  hub.ingest({ source: "paperclip", present: ["a"] }, 1000);
+  hub.ingest({ source: "custom", events: [{ type: "agent.hello", agent: "b", name: "Bea", nameLocked: true }] }, 1001);
+  for (const p of office.init().people) {
+    assert.equal(p.nameLocked, true);
+    const edit = { t: "editAgent", id: p.id, name: "Changed" } as const;
+    assert.match(hub.editAgent(edit)!, /Paperclip/);
+    assert.equal(store.config.agents[p.id].name, p.name);
+    const look = randomAppearance(seededRandom(p.id), "female");
+    assert.equal(hub.editAgent({ ...edit, name: p.name, gender: "female", look }), undefined);
+    const updated = office.init().people.find(q => q.id === p.id)!;
+    assert.equal(updated.gender, "female");
+    assert.deepEqual(updated.look, previewLook(look));
+  }
+  const reloaded = new ConfigStore(path);
+  reloaded.load();
+  const again = new Office({ name: "Office", timezone: "UTC", speed: 2, pet: "none" });
+  new Hub(reloaded, again, quiet).ingest({ source: "custom", present: ["b"] }, 1002);
+  assert.equal(again.init().people[0].nameLocked, true);
+});
+
+test("only supplied Paperclip names are locked", () => {
+  const { hub, office } = setup();
+  hub.ingest({ source: "paperclip", events: [
+    { type: "agent.hello", agent: "a", name: "Ada" },
+    { type: "agent.hello", agent: "a" },
+    { type: "agent.hello", agent: "b", name: " " },
+  ] }, 1000);
+  assert.equal(find(office, "paperclip:a")?.nameLocked, true);
+  assert.equal(find(office, "paperclip:b")?.nameLocked, false);
+  for (const name of ["Jo", "Jean"]) {
+    assert.equal(hub.editAgent({ t: "editAgent", id: "paperclip:b", name }), undefined);
+  }
+});

@@ -112,6 +112,7 @@ export class PaperclipMapper {
         type: "agent.hello",
         agent: a.id,
         name: a.name,
+        nameLocked: !!a.name?.trim(),
         role: a.title || ROLES[a.role] || a.role,
         team: several && company ? `${company.name} ${group}` : group,
         ...(a.reportsTo && ids.has(a.reportsTo) ? { reportsTo: a.reportsTo } : {}),
