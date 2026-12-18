@@ -163,5 +163,5 @@ jobs:
           git push origin "refs/tags/$tag"
           gh release create "$tag" release/* --verify-tag --draft --generate-notes \
             --title "Agent Office $tag" \
-            --notes "Choose the archive for your OS and architecture. The node bundle requires Node.js 22 or later. The merged firmware is only for Waveshare ESP32-S3-Touch-AMOLED-1.75C and overwrites saved pairing. See the [Portal guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/apps/portal/README.md)."
+            --notes "Choose the archive for your OS and architecture. The node bundle requires Node.js 22 or later. The merged firmware is only for Waveshare ESP32-S3-Touch-AMOLED-1.75C and overwrites saved pairing. See the [Portal guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/portal.md)."
           gh release edit "$tag" --draft=false
