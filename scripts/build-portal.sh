@@ -30,7 +30,7 @@ fi
 if ! command -v idf.py >/dev/null; then
   sdk="${IDF_PATH:-$HOME/esp/esp-idf-v5.5.5}"
   if [[ ! -f "$sdk/export.sh" ]]; then
-    echo "Install ESP-IDF v5.5.5 and source export.sh (see apps/portal/README.md)." >&2
+    echo "Install ESP-IDF v5.5.5 and source export.sh (see docs/portal.md)." >&2
     exit 1
   fi
   if [[ -z "$IDF_PYTHON_ENV_PATH" && -d "$HOME/.espressif/python_env/idf5.5_py3.13_env" ]]; then

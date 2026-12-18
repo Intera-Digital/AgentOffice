@@ -2,7 +2,9 @@
 
 Native ESP-IDF 5.5.5 and LVGL 9.5 firmware for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C** with 32 MB flash. Check the model printed on the board before flashing. Other 466 × 466 boards may have different wiring and flash sizes.
 
-![Ada in all six agent states in the desktop simulator](screenshots/states.png)
+For the user-facing hardware, build, flash, pairing and settings guide, see [Agent Office Portal](../../docs/portal.md).
+
+![Ada in all six agent states in the desktop simulator](../../docs/screenshots/portal-states.png)
 
 ## Quick commands
 

@@ -26,6 +26,7 @@
     "dummy": "npm start -w @agent-office/connector-dummy --",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --disable-warning=ExperimentalWarning --test apps/*/test/*.test.ts",
+    "docs:check": "node scripts/check-docs.mjs",
     "paperclip": "npm start -w @agent-office/connector-paperclip --",
     "claude": "npm start -w @agent-office/connector-claude-code --",
     "github": "npm start -w @agent-office/connector-github --",
