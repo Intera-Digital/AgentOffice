@@ -16,6 +16,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { APP_VERSION, CLOSE_CODES as CLOSE, PROTOCOL_VERSION, type LoginRequest, type ServerInfo } from "@agent-office/protocol";
 import { embedded, getAsset } from "./assets.ts";
 import { endpoints } from "./server-url.ts";
+import { fetchUpdate, type UpdateInfo } from "./update.ts";
 
 const USAGE = `agent-office-client ${APP_VERSION} (protocol ${PROTOCOL_VERSION})
 
@@ -71,12 +72,32 @@ const headers = (): Record<string, string> => ({
 });
 const log = (msg: string) => console.log(`${new Date().toISOString().slice(11, 19)}  ${msg}`);
 
+let updateCache: { at: number; value: UpdateInfo | null } | undefined;
+async function updateInfo(): Promise<UpdateInfo | null> {
+  const maxAge = updateCache?.value ? 6 * 60 * 60 * 1000 : 15 * 60 * 1000;
+  if (updateCache && Date.now() - updateCache.at < maxAge) return updateCache.value;
+  try {
+    const value = await fetchUpdate(APP_VERSION);
+    updateCache = { at: Date.now(), value };
+    return value;
+  } catch {
+    // Update checks are optional and must never get in the way of the office.
+    updateCache = { at: Date.now(), value: null };
+    return null;
+  }
+}
+
 
 // ─── Local UI ────────────────────────────────────────────────────────────────
 
-const http = createServer((req, res) => {
+const http = createServer(async (req, res) => {
   const path = new URL(req.url ?? "/", "http://client").pathname;
   if (path === "/login" && req.method === "POST") return void login(req, res);
+  if (path === "/update.json") {
+    const update = await updateInfo();
+    res.writeHead(update ? 200 : 204, { "content-type": "application/json", "cache-control": "no-store" });
+    return res.end(update ? JSON.stringify(update) : undefined);
+  }
   if (path === "/client.json") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ version: APP_VERSION, protocol: PROTOCOL_VERSION, server: server.base }));
