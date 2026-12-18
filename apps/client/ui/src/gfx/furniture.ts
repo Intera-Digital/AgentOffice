@@ -461,8 +461,21 @@ export function buildFloor({ W, D, pods, rooms = [], study, servers, items, seas
     top(c, pod.x + 0.15, pod.y + 0.15, pod.w - 0.3, pod.h - 0.3, 0, col[1]);
     top(c, pod.x + 0.3, pod.y + 0.3, pod.w - 0.6, pod.h - 0.6, 0, col[2]);
     for (let dx = 0.65; dx < pod.w - 0.6; dx += 1) {
-      for (let dy = 0.65; dy < pod.h - 0.6; dy += 0.95) top(c, pod.x + dx, pod.y + dy, 0.3, 0.3, 0, col[3]);
+      for (let dy = 0.65; dy < pod.h - 1.55; dy += 0.95) top(c, pod.x + dx, pod.y + dy, 0.3, 0.3, 0, col[3]);
     }
+    // Weave the team name into the clear front edge, along the two tile axes.
+    c.save();
+    const [x, y] = iso(pod.x + pod.w / 2, pod.y + pod.h - 0.96);
+    c.transform(1, 0.5, -1, 0.5, x, y);
+    c.font = "bold 16px sans-serif";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    const width = (pod.w - 0.9) * 16;
+    c.fillStyle = "#40271e";
+    c.fillText(pod.name, 1, 1, width);
+    c.fillStyle = "#fff4d6";
+    c.fillText(pod.name, 0, 0, width);
+    c.restore();
   });
 
   // Your office: a deep green carpet with a gold border, and a rug under the desk.

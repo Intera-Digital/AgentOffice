@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -23,6 +24,7 @@ before(async () => {
   store.load();
   const office = new Office({ name: "Net", timezone: "UTC", speed: 2, pet: "none" });
   http = createHttpServer({ hub: new Hub(store, office, quiet), office, log: quiet, now: () => Date.now() / 1000 });
+  office.on(http.broadcast);
   await new Promise<void>((ok) => http.server.listen(0, "127.0.0.1", ok));
   base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;
 });
@@ -126,4 +128,48 @@ test("Portal uses viewer auth and exposes agent appearance and task without offi
   assert.match(ada.look.shirt, /^#[0-9a-f]{6}$/i);
   assert.equal(ada.x, undefined);
   assert.equal(roster.layout, undefined);
+});
+
+test("a signed-in client can clear a section and other viewers receive the new layout", { timeout: 5000 }, async () => {
+  await post({ source: "net", events: [{ type: "agent.hello", agent: "a", team: "Network" }] }, "send");
+  const connect = () => new WebSocket(base.replace("http", "ws") + "/ws", { headers: { authorization: "Bearer open sesame" } });
+  const editor = connect();
+  const viewer = connect();
+  try {
+    const [[data]] = await Promise.all([once(editor, "message"), once(viewer, "message")]);
+    const init = JSON.parse(String(data));
+    const pod = init.layout.pods.find((p: { name: string }) => p.name === "Network");
+    assert.deepEqual(pod.members, ["net:a"]);
+    const update = once(viewer, "message");
+    editor.send(JSON.stringify({ t: "deletePod", key: pod.key, members: pod.members }));
+    const [message] = await update;
+    const patch = JSON.parse(String(message));
+    assert.deepEqual(patch.gone, ["net:a"]);
+    assert.ok(!patch.layout.pods.some((p: { key: string }) => p.key === pod.key));
+  } finally {
+    editor.close();
+    viewer.close();
+  }
+});
+
+test("profile edits broadcast the new profile and acknowledge the save", { timeout: 5000 }, async () => {
+  await post({ source: "edit", events: [{ type: "agent.hello", agent: "a", name: "Original" }] }, "send");
+  const ws = new WebSocket(base.replace("http", "ws") + "/ws", { headers: { authorization: "Bearer open sesame" } });
+  try {
+    await once(ws, "message");
+    const messages: unknown[] = [];
+    const result = new Promise<void>(resolve => ws.on("message", data => {
+      const message = JSON.parse(String(data));
+      messages.push(message);
+      if (message.t === "agentEditResult") resolve();
+    }));
+    ws.send(JSON.stringify({ t: "editAgent", id: "edit:a", name: "Isla", gender: "female" }));
+    await result;
+    assert.partialDeepStrictEqual(messages, [
+      { t: "patch", people: [{ id: "edit:a", name: "Isla", gender: "female" }] },
+      { t: "agentEditResult", id: "edit:a" },
+    ]);
+  } finally {
+    ws.close();
+  }
 });

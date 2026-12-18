@@ -5,8 +5,9 @@
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { Document, isMap, parseDocument } from "yaml";
-import { ConfigError, generateManager, generateOwner, normaliseConfig, type AgentConfig, type OfficeConfig } from "./schema.ts";
+import { Document, isMap, isSeq, parseDocument } from "yaml";
+import { LEGACY_TRAITS } from "../appearance/personality.ts";
+import { ConfigError, generateTraits, generateManager, generateOwner, normaliseConfig, type AgentConfig, type OfficeConfig } from "./schema.ts";
 
 const STARTER = `# Agent Office configuration.
 #
@@ -64,13 +65,14 @@ personas: {}
 #
 #   dummy:ada:
 #     name: Ada
+#     gender: female         # male or female, used for random names and looks
 #     source: dummy
 #     role: Backend engineer
 #     team: Platform          # shared pod of desks; defaults to the source
 #     lead: true              # sits at the head of the pod, gets asked for help
 #     persona: coder          # see personas above
 #     reportsTo: dummy:mara   # who this agent asks when blocked
-#     traits: [Coffee addict, Daydreamer]
+#     traits: [Quiet, Curious]
 #     likes: { coffee: 5, nap: 0 }
 #     lines: ["Ship it."]     # replaces trait lines in speech bubbles
 #     hidden: false
@@ -97,6 +99,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
   config!: OfficeConfig;
   private doc!: Document;
   private lastWritten = "";
+  private invalidFile = false;
   private writeTimer: NodeJS.Timeout | null = null;
   private watcher: FSWatcher | null = null;
   private reloadTimer: NodeJS.Timeout | null = null;
@@ -119,6 +122,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
     }
     const text = readFileSync(this.path, "utf8");
     this.apply(text);
+    this.migratePersonalities();
     if (this.config.office.manager === undefined) {
       const manager = generateManager();
       this.config.office.manager = manager;
@@ -141,11 +145,36 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
     return this.config;
   }
 
+  /** Run only at startup. Replaced tags are never drawn again. */
+  private migratePersonalities(): void {
+    let changed = 0;
+    for (const [key, agent] of Object.entries(this.config.agents)) {
+      const entry = this.doc.getIn(["agents", key]);
+      if (!isMap(entry)) continue;
+      const oldString = typeof entry.get("personality") === "string";
+      const tags = agent.traits ?? [];
+      const keep = tags.filter(tag => !Object.hasOwn(LEGACY_TRAITS, tag));
+      if (typeof entry.get("traits") === "string" || keep.length !== tags.length || (oldString && !tags.length)) {
+        agent.traits = generateTraits(key, keep);
+        const node = this.doc.createNode(agent.traits);
+        if (isSeq(node)) node.flow = true;
+        entry.set("traits", node);
+      } else if (!oldString) continue;
+      if (oldString) entry.delete("personality");
+      changed++;
+    }
+    if (changed) {
+      this.writeNow();
+      this.emit("warning", `Migrated personalities for ${changed} agents in ${this.path}`);
+    }
+  }
+
   private apply(text: string): void {
     const doc = parseDocument(text);
     if (doc.errors.length) throw new ConfigError(`${this.path}: ${doc.errors[0].message}`);
     const warnings: string[] = [];
     const config = normaliseConfig(doc.toJS(), (w) => warnings.push(w));
+    this.invalidFile = false;
     this.doc = doc;
     this.config = config;
     this.lastWritten = text;
@@ -175,6 +204,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
       this.apply(text);
       this.emit("change", this.config);
     } catch (err) {
+      this.invalidFile = true;
       this.lastWritten = text; // don't retry the same broken text
       this.emit("error", err instanceof Error ? err : new Error(String(err)));
     }
@@ -199,6 +229,27 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
       agents.set(key, node);
     }
     this.scheduleWrite();
+  }
+
+  /** Commit just the edited fields, preserving comments and pending registrations. */
+  editAgent(key: string, fields: Pick<AgentConfig, "name" | "gender" | "look">, base: AgentConfig): void {
+    if (this.invalidFile || readFileSync(this.path, "utf8") !== this.lastWritten) {
+      throw new ConfigError("office.yaml has changed. Check the file and try again.");
+    }
+    const doc = this.doc.clone();
+    if (!doc.hasIn(["agents", key])) doc.setIn(["agents", key], doc.createNode(base));
+    for (const [field, value] of Object.entries(fields)) {
+      const node = doc.createNode(value);
+      if (isMap(node)) node.flow = true;
+      doc.setIn(["agents", key, field], node);
+    }
+    const text = doc.toString({ lineWidth: 0 });
+    const tmp = this.path + ".tmp";
+    writeFileSync(tmp, text);
+    renameSync(tmp, this.path);
+    this.doc = doc;
+    this.lastWritten = text;
+    this.config.agents[key] = { ...base, ...fields };
   }
 
   private scheduleWrite(): void {

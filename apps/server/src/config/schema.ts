@@ -2,9 +2,9 @@
  * The shape of office.yaml, its validation, and the generator that fills in a
  * look and personality for agents the server has never seen before.
  */
-import type { HairStyle, Look, Season } from "@agent-office/protocol";
-import { CLOTHES, HAIR, HAIR_STYLES, PANTS, SKIN, isHex, resolvePair, shade } from "../appearance/palette.ts";
-import { ACTIVITIES, TRAITS, type Activity } from "../appearance/personality.ts";
+import type { Gender, HairStyle, Look, Season } from "@agent-office/protocol";
+import { CLOTHES, HAIR, HAIR_STYLES, PANTS, SKIN, isHex, resolvePair, shade, randomAppearance } from "@agent-office/protocol/appearance";
+import { ACTIVITIES, PERSONALITY_TAGS, TRAITS, type Activity } from "../appearance/personality.ts";
 import { EMOTES, mergePersonas, personaForRole, type Emote, type PersonaConfig } from "../appearance/personas.ts";
 import { seededRandom } from "../util/random.ts";
 
@@ -25,6 +25,7 @@ export interface LookConfig {
 }
 
 export interface AgentConfig {
+  gender?: Gender;
   name: string;
   source: string;
   role?: string;
@@ -259,6 +260,7 @@ function normaliseAgent(key: string, a: Record<string, unknown>, warn: (msg: str
     source,
   };
   for (const f of ["role", "team", "reportsTo", "firstSeen", "persona"] as const) if (typeof a[f] === "string") out[f] = a[f] as string;
+  if (a.gender === "male" || a.gender === "female") out.gender = a.gender;
   if (a.lead === true) out.lead = true;
   if (a.hidden === true) out.hidden = true;
   if (Array.isArray(a.traits)) {
@@ -285,7 +287,7 @@ function normaliseLook(l: Record<string, unknown>, at: string, warn: (msg: strin
   const named = (field: "hair" | "shirt" | "pants" | "hat", table: Record<string, unknown>) => {
     const v = l[field];
     if (v == null) return;
-    if (isHex(v) || (typeof v === "string" && v.toLowerCase() in table)) look[field] = v as string;
+    if (isHex(v) || (typeof v === "string" && Object.hasOwn(table, v.toLowerCase()))) look[field] = v as string;
     else warn(`${at}.${field}: "${String(v)}" is not one of ${Object.keys(table).join(", ")} or a hex colour`);
   };
   named("hair", HAIR);
@@ -303,6 +305,20 @@ function normaliseLook(l: Record<string, unknown>, at: string, warn: (msg: strin
 
 // ─── Generation ──────────────────────────────────────────────────────────────
 
+/** Use the same draw for migrated agents and new registrations. */
+export function generateTraits(key: string, keep: string[] = []): string[] {
+  const rand = seededRandom(`traits:${key}`);
+  const count = rand() < 0.5 ? 2 : 3;
+  const traits = [...new Set(keep)];
+  while (traits.length < count) {
+    const available = Object.keys(PERSONALITY_TAGS).filter(tag =>
+      !traits.includes(tag) && !(tag === "Quiet" && traits.includes("Loud")) &&
+      !(tag === "Loud" && traits.includes("Quiet")));
+    traits.push(available[Math.floor(rand() * available.length)]);
+  }
+  return traits;
+}
+
 /**
  * A complete, deterministic look and personality for a key. Written into the
  * YAML when an agent first appears, so it stays the same even if this
@@ -310,22 +326,7 @@ function normaliseLook(l: Record<string, unknown>, at: string, warn: (msg: strin
  */
 export function generateAgent(key: string, details: { name?: string; role?: string; team?: string; source: string; persona?: string; personas?: Record<string, PersonaConfig> }): AgentConfig {
   const rand = seededRandom(key);
-  const pick = <T>(list: readonly T[]): T => list[Math.floor(rand() * list.length)];
-  const hairStyle = pick(HAIR_STYLES);
-  const look: LookConfig = {
-    skin: 1 + Math.floor(rand() * SKIN.length),
-    hair: pick(Object.keys(HAIR)),
-    hairStyle,
-    shirt: pick(Object.keys(CLOTHES)),
-    pants: pick(Object.keys(PANTS)),
-    hat: pick(Object.keys(CLOTHES)),
-    glasses: rand() < 0.28,
-    beard: rand() < 0.22 && !["bun", "bob", "long"].includes(hairStyle),
-  };
-  const names = Object.keys(TRAITS);
-  const first = pick(names);
-  let second = pick(names);
-  while (second === first) second = pick(names);
+  const look = randomAppearance(rand);
   const sep = key.indexOf(":");
   const agent: AgentConfig = {
     name: details.name || (sep > 0 ? key.slice(sep + 1) : key),
@@ -335,7 +336,7 @@ export function generateAgent(key: string, details: { name?: string; role?: stri
   if (details.team) agent.team = details.team;
   const personas = mergePersonas(details.personas);
   agent.persona = details.persona && personas.has(details.persona) ? details.persona : personaForRole(details.role, personas);
-  agent.traits = [first, second];
+  agent.traits = generateTraits(key);
   agent.look = look;
   agent.firstSeen = new Date().toISOString();
   return agent;

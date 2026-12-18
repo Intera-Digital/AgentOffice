@@ -9,17 +9,20 @@ import {
   type AgentState,
   type ConnectorEvent,
   type EventBatchResult,
+  type EditAgent,
   type HelloEvent,
   type SourceView,
   type TaskRef,
 } from "@agent-office/protocol";
+import { validAppearance } from "@agent-office/protocol/appearance";
 import { likesFor, linesFor, MANAGER_LINES, TRAITS } from "./appearance/personality.ts";
 import { mergePersonas, personaForRole } from "./appearance/personas.ts";
 import type { ConfigStore } from "./config/store.ts";
-import { agentKey, generateAgent, resolveLook, type AgentConfig, type OfficeConfig } from "./config/schema.ts";
+import { ConfigError, agentKey, generateAgent, resolveLook, type AgentConfig, type OfficeConfig } from "./config/schema.ts";
 import type { Office, OfficeSettings, Profile } from "./sim/office.ts";
 import type { Logger } from "./util/log.ts";
 
+const OPS: AgentConfig = { name: "Sam", source: "Facilities", role: "Site reliability engineer", persona: "ops", team: "Operations" };
 const MAX_EVENTS = 1000;
 const NAME = /^[\w.@:/-]{1,120}$/;
 
@@ -55,9 +58,9 @@ export class Hub {
     return new Set(["@ops", ...Object.entries(config.agents).filter(([, a]) => !a.hidden).map(([key]) => key)]);
   }
 
-  private staffOps(): void {
+  staffOps(): void {
     if (this.config.uptimeKumaToken || this.office.monitors.length) {
-      this.office.admit("@ops", this.profile("@ops", { name: "Sam", source: "Facilities", role: "Site reliability engineer", persona: "ops", team: "Operations" }));
+      this.office.admit("@ops", this.profile("@ops", this.config.agents["@ops"] ?? OPS));
     }
   }
 
@@ -252,6 +255,8 @@ export class Hub {
     return {
       persona,
       name: cfg.name,
+      gender: cfg.gender,
+      temporary: this.temporary.has(key) || undefined,
       source: cfg.source,
       role: cfg.role ?? "",
       team: cfg.team ?? cfg.source,
@@ -267,6 +272,37 @@ export class Hub {
   }
 
   // ─── Housekeeping ──────────────────────────────────────────────────────────
+
+  editAgent(edit: EditAgent): string | undefined {
+    const { id, gender, look } = edit;
+    const name = typeof edit.name === "string" ? edit.name.trim() : "";
+    if (!name || name.length > 60 || /[\x00-\x1f\x7f]/.test(name)) return "Enter a name of 1–60 characters.";
+    if (gender !== undefined && gender !== "male" && gender !== "female") return "Choose Male or Female.";
+    if (look !== undefined && !validAppearance(look)) return "Invalid appearance.";
+    const base = this.config.agents[id] ?? this.temporary.get(id) ?? (id === "@ops" ? OPS : undefined);
+    if (!base || !this.office.has(id)) return "This agent is no longer online.";
+    const fields = { name, ...(gender && { gender }), ...(look && { look }) };
+    const updated = { ...base, ...fields };
+    if (this.temporary.has(id)) this.temporary.set(id, updated);
+    else {
+      try { this.store.editAgent(id, fields, base); }
+      catch (err) {
+        this.log.error(String(err));
+        return err instanceof ConfigError ? err.message : "Could not save office.yaml. Check the server log.";
+      }
+    }
+    this.office.updateProfile(id, this.profile(id, updated));
+  }
+
+  deletePod(key: string, members: string[]): void {
+    if (!this.office.deletePod(key, members)) return;
+    // A repair in progress needs its engineer immediately. Otherwise the next
+    // monitor heartbeat brings them back like a connector presence report.
+    if (members.includes("@ops") && this.office.monitors.some(m => m.state === "repairing")) this.staffOps();
+    for (const src of this.sources.values()) {
+      for (const id of members) src.agents.delete(id);
+    }
+  }
 
   /** Sources that went quiet take their agents with them. */
   sweep(now: number): boolean {

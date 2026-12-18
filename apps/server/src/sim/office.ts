@@ -25,7 +25,7 @@ import type {
   TaskRef,
   Totals,
 } from "@agent-office/protocol";
-import { levelFor, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
+import { conversationPercent, levelFor, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
 import type { Activity } from "../appearance/personality.ts";
 import type { Persona } from "../appearance/personas.ts";
 import { buildLayout, layoutView, OWNER_ID, POD_SIZE, roomsFor, type Desk, type Layout, type Place, type PodInput, type Room } from "./layout.ts";
@@ -44,6 +44,8 @@ const clip = (value: unknown, max: number): string => {
 
 /** Everything the office needs to know to dress and seat an agent. */
 export interface Profile {
+  gender?: PersonView["gender"];
+  temporary?: boolean;
   name: string;
   source: string;
   role: string;
@@ -269,6 +271,7 @@ export class Office {
 
   // Pending patch.
   private dirty = new Set<Person | Cat>();
+  private conversations: NonNullable<PatchMessage["conversations"]> = [];
   private gone: string[] = [];
   private news: FeedItem[] = [];
   private layoutChanged = false;
@@ -339,6 +342,16 @@ export class Office {
     this.spawnVisitor(kind);
   }
 
+  updateProfile(id: string, profile: Profile): void {
+    this.admit(id, profile);
+    const desk = this.layout.items.find(item => item.agent === id && item.k === "desk");
+    if (desk?.deskOwner && desk.deskOwner.name !== profile.name) {
+      desk.deskOwner.name = profile.name;
+      this.layoutChanged = true;
+    }
+    this.flush();
+  }
+
   /** Bring an agent into the office, or update how it looks and where it sits. */
   admit(id: string, profile: Profile): void {
     let p = this.people.get(id);
@@ -374,8 +387,8 @@ export class Office {
         reseat = true;
       }
       if (p.team !== profile.team || p.lead !== profile.lead || p.meetingHost !== profile.meetingHost) reseat = true;
-      if (JSON.stringify([p.name, p.look, p.traits, p.role, p.url, p.boss]) !==
-          JSON.stringify([profile.name, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
+      if (JSON.stringify([p.name, p.gender, p.look, p.traits, p.role, p.url, p.boss]) !==
+          JSON.stringify([profile.name, profile.gender, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
         this.dirty.add(p);
       }
       Object.assign(p, profile);
@@ -658,6 +671,31 @@ export class Office {
 
   // ─── Seating ───────────────────────────────────────────────────────────────
 
+  deletePod(key: string, members: string[]): boolean {
+    const pod = this.layout.pods.find(p => p.key === key);
+    if (!pod || pod.members.length !== members.length ||
+        pod.members.some((id, i) => id !== members[i])) return false;
+
+    // Use the server's key and roster. A team may span several separate rugs.
+    const [team, offset] = JSON.parse(pod.key);
+    this.pods[team].slots.splice(offset, POD_SIZE);
+    if (!this.pods[team].slots.length) delete this.pods[team];
+    for (const id of pod.members) {
+      const p = this.people.get(id);
+      if (p) this.removePerson(p);
+    }
+    this.rebuild();
+    this.flush();
+    return true;
+  }
+
+  private removePerson(p: Person): void {
+    this.people.delete(p.id);
+    this.dirty.delete(p);
+    this.gone.push(p.id);
+    this.records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
+  }
+
   /** Free the desk kept for someone who's gone for good. */
   private releaseDesk(id: string): void {
     for (const pod of Object.values(this.pods)) pod.slots = pod.slots.map((s) => (s === id ? null : s));
@@ -678,7 +716,7 @@ export class Office {
       if (item.k !== "desk" || !item.agent) continue;
       const profile = profiles[item.agent];
       if (!profile) continue;
-      const owner = { name: profile.name, role: profile.role ?? "", source: profile.source };
+      const owner = { name: profile.name, role: profile.role ?? "", source: profile.source, level: levelFor(this.people.get(item.agent)?.xp ?? this.records[item.agent]?.xp ?? 0) };
       if (JSON.stringify(item.deskOwner) !== JSON.stringify(owner)) {
         item.deskOwner = owner;
         this.layoutChanged = true;
@@ -722,7 +760,7 @@ export class Office {
     for (const [team, { slots }] of Object.entries(pods).sort((a, b) => a[1].order - b[1].order)) {
       if (!slots.length) continue;
       for (let i = 0; i < slots.length; i += POD_SIZE) {
-        inputs.push({ key: team + (i ? `:${i}` : ""), name: i ? `${team} (${i / POD_SIZE + 1})` : team, slots: slots.slice(i, i + POD_SIZE) });
+        inputs.push({ key: JSON.stringify([team, i]), name: i ? `${team} (${i / POD_SIZE + 1})` : team, slots: slots.slice(i, i + POD_SIZE) });
       }
     }
 
@@ -737,7 +775,7 @@ export class Office {
     for (const item of layout.items) {
       if (item.k !== "desk" || !item.agent) continue;
       const p = this.people.get(item.agent);
-      const owner = p ? { name: p.name, role: p.role, source: p.source } : previous.get(item.agent);
+      const owner = p ? { name: p.name, role: p.role, source: p.source, level: levelFor(p.xp) } : previous.get(item.agent);
       if (owner) item.deskOwner = owner;
       if (p && JSON.stringify(owner) !== JSON.stringify(previous.get(item.agent))) this.layoutChanged = true;
     }
@@ -1372,10 +1410,7 @@ export class Office {
       return;
     }
     if ("end" in step) {
-      this.people.delete(p.id);
-      this.dirty.delete(p);
-      this.gone.push(p.id);
-      this.records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
+      this.removePerson(p);
       return;
     }
     this.dirty.add(p);
@@ -1405,8 +1440,9 @@ export class Office {
         if (!other) step.conversation.first = p.id;
         else if (other.conversation === p.conversation && other.until > this.now &&
                  other.st === "idle" && p.st === "idle") {
-          const score = Math.max(-10, Math.min(10,
-            (p.relationships?.[other.id] ?? 0) + (this.random() < 0.7 ? 1 : -1)));
+          const delta = this.random() < conversationPercent(p.traits, other.traits) / 100 ? 1 : -1;
+          this.conversations.push({ participants: [p.id, other.id], delta });
+          const score = Math.max(-10, Math.min(10, (p.relationships?.[other.id] ?? 0) + delta));
           p.relationships = { ...p.relationships, [other.id]: score };
           other.relationships = { ...other.relationships, [p.id]: score };
           other.until = p.until;
@@ -1531,6 +1567,7 @@ export class Office {
       ...(p.pace !== 1 ? { pace: p.pace } : {}),
       ...(p.carry ? { carry: true } : {}),
       ...(p.kind === "agent" || p.kind === "manager" ? { persona: p.persona.label } : {}),
+      gender: p.gender, temporary: p.temporary,
       id: p.id, name: p.name, source: p.source, role: p.role, team: p.team || p.source, look: p.look, traits: p.traits,
       x: p.x ?? 0, y: p.y ?? 0, path: p.path, t0: p.t0, dir: p.dir, pose: p.pose, icon: flash ?? p.icon, mug: p.mug,
       seat: p.desk?.seat ?? null, st: p.st, act: p.act, tool: p.tool, task: p.task, ask: p.ask, error: p.error,
@@ -1558,6 +1595,10 @@ export class Office {
       }
       if (people.length) patch.people = people;
       if (cats.length) patch.cats = cats;
+    }
+    if (this.conversations.length) {
+      patch.conversations = this.conversations;
+      this.conversations = [];
     }
     if (this.gone.length) patch.gone = this.gone;
     if (this.news.length) {

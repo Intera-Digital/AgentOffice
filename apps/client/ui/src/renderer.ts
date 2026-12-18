@@ -8,7 +8,7 @@ import { drawIdle, lean } from "./gfx/idle.ts";
  * people are depth-sorted by their floor footprints. At night a multiply pass
  * darkens everything except lamps, screens and the door.
  */
-import { hasPerk, type Icon, type LayoutItem, type LayoutView } from "@agent-office/protocol";
+import { hasPerk, type Icon, type LayoutItem, type LayoutView, type PodView } from "@agent-office/protocol";
 import { drawCat, drawDog, drawIcon, personSprite } from "./gfx/characters.ts";
 import { buildFloor, chairSprite, deskSprite, deskTopSprite, EMPTY_DESK, footprintFor, furnitureSprite, glassSprite, meetingChairSprite, OFFICE_WALL_H, officeDoorSprite, wallSprite, type Floor } from "./gfx/furniture.ts";
 import { box, canvas, clamp, ctx2d, faceX, faceY, fillPoly, iso, mix, top, type Sprite } from "./gfx/iso.ts";
@@ -54,6 +54,7 @@ export interface RendererOptions {
 
 export class Renderer {
   selected: string | null = null;
+  selectedPod: string | null = null;
   selectedRack: number | null = null;
   hovered: string | null = null;
   showNames = false;
@@ -107,6 +108,7 @@ export class Renderer {
   setLayout(layout: LayoutView, first: boolean): void {
     const resized = !!this.size && (this.size.W !== layout.W || this.size.D !== layout.D);
     this.size = { W: layout.W, D: layout.D };
+    if (!layout.pods.some(p => p.key === this.selectedPod)) this.selectedPod = null;
     this.floor = buildFloor(layout);
     this.bulbs = layout.season === "christmas" ? christmasLights(layout) : [];
     this.items = [];
@@ -192,8 +194,9 @@ export class Renderer {
   }
 
   /** Select someone; by default the camera follows them. */
-  select(target: string | number | null, follow = true): void {
+  select(target: string | number | PodView | null, follow = true): void {
     const id = typeof target === "string" ? target : null;
+    this.selectedPod = typeof target === "object" ? target?.key ?? null : null;
     this.selectedRack = typeof target === "number" ? target : null;
     this.selected = id;
     if (id && follow) {
@@ -259,7 +262,7 @@ export class Renderer {
   }
 
   /** People, racks and desks in the same projected coordinates as the canvas. */
-  private pick(e: PointerEvent): string | number | null {
+  private pick(e: PointerEvent): string | number | PodView | null {
     const wx = this.camX + (e.offsetX * this.dpr - this.screen.width / 2) / this.zoom;
     const wy = this.camY + (e.offsetY * this.dpr - this.screen.height / 2) / this.zoom;
     let best: Person | null = null;
@@ -299,7 +302,11 @@ export class Renderer {
       if (!onDesk && !onMonitor(0.5) && !(owner && hasPerk(owner.level, "screen2") && onMonitor(1.02))) continue;
       if (!nearest || desk.py! > nearest.py!) nearest = desk;
     }
-    return nearest?.item?.agent ?? null;
+    if (nearest) return nearest.item!.agent!;
+    // Invert iso() only after testing the objects standing on the rug.
+    const x = wy / 16 + wx / 32;
+    const y = wy / 16 - wx / 32;
+    return this.world.layout?.pods.find(p => x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) ?? null;
   }
 
   // ─── Effects ───────────────────────────────────────────────────────────────
@@ -487,10 +494,13 @@ export class Renderer {
     this.updateParticles(dt, reduced, visible);
     this.swingDoor(dt);
 
+    const now = world.now();
+    for (const [id, result] of world.chatResults) {
+      if (now - result.start >= 1.6) world.chatResults.delete(id);
+    }
     if (this.zoom >= 1) {
-      const now = world.now();
       for (const p of world.people.values()) {
-        if (!p.vis || !p.icon || (p.say && p.sayT > now)) continue;
+        if (!p.vis || !p.icon || world.chatResults.has(p.id) || (p.say && p.sayT > now)) continue;
         const hop = p.icon === "bang" || p.icon === "ask" ? Math.round(Math.abs(Math.sin(this.anim * 4)) * 2) : 0;
         drawIcon(w, p.px!, this.headY(p) - hop, p.icon as Icon);
       }
@@ -838,11 +848,6 @@ export class Renderer {
     };
     const layout = this.world.layout!;
     if (zoom / dpr >= 1) {
-      for (const pod of layout.pods) {
-        if (!pod.name) continue;
-        const [x, y] = toScreen(...iso(pod.x + pod.w / 2, pod.y + pod.h));
-        tag(pod.name, x, y + 4 * dpr, "rgba(56,36,29,.82)", "#fbeed3");
-      }
       for (const room of layout.rooms ?? []) {
         const [x, y] = toScreen(...iso(room.x + room.w / 2, room.y + room.h));
         tag(room.name, x, y + 4 * dpr, "rgba(43,62,78,.86)", "#e9f1f6");
@@ -868,7 +873,7 @@ export class Renderer {
       tag(p.name, x, y + 9 * dpr, lit ? "#ffd35a" : "rgba(251,238,211,.86)", "#38241d", 13, lit);
     }
     for (const p of this.world.people.values()) {
-      if (!p.vis || !p.say || p.sayT <= now || (zoom / dpr < 1.5 && p.id !== this.selected)) continue;
+      if (!p.vis || !p.say || this.world.chatResults.has(p.id) || p.sayT <= now || (zoom / dpr < 1.5 && p.id !== this.selected)) continue;
       c.font = font(14);
       const lines = this.wrap(p.say, 190 * dpr).slice(0, 3);
       const bw = Math.max(...lines.map((l) => c.measureText(l).width)) + 16 * dpr;
@@ -882,6 +887,33 @@ export class Renderer {
       c.fillRect(Math.round(x - bw / 2), Math.round(y - bh), Math.round(bw), Math.round(bh));
       c.fillStyle = "#38241d";
       lines.forEach((line, i) => c.fillText(line, x, y - bh + (13 + i * 18) * dpr));
+    }
+    // Give the result priority over the chat bubble while it floats up.
+    for (const [id, result] of this.world.chatResults) {
+      const p = this.world.people.get(id);
+      if (!p?.vis) continue;
+      const partner = this.world.people.get(result.partner);
+      const age = Math.max(0, now - result.start);
+      let [x, y] = toScreen(p.px!, this.headY(p));
+      // Keep the two signs apart even when zoomed out or aligned vertically.
+      if (partner?.vis) {
+        const gap = (p.px! - partner.px!) * zoom;
+        const side = Math.sign(gap) || (id < partner.id ? -1 : 1);
+        x += side * Math.max(0, 15 * dpr - Math.abs(gap) / 2);
+      }
+      const reduced = this.reduceMotion.matches;
+      y = Math.max(12 * dpr, y - (12 + (reduced ? 0 : age * 15)) * dpr);
+      c.save();
+      c.font = font(19, true);
+      c.lineJoin = "round";
+      c.lineWidth = 4 * dpr;
+      c.strokeStyle = "#fffdf4";
+      c.fillStyle = result.delta > 0 ? "#087c38" : "#c52232";
+      c.globalAlpha = reduced ? 1 : clamp((1.6 - age) / 0.4, 0, 1);
+      const text = result.delta > 0 ? "+1" : "-1";
+      c.strokeText(text, x, y);
+      c.fillText(text, x, y);
+      c.restore();
     }
   }
 

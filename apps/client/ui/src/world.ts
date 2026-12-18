@@ -43,6 +43,7 @@ export interface WorldEvents {
 
 export class World {
   people = new Map<string, Person>();
+  chatResults = new Map<string, { delta: 1 | -1; start: number; partner: string }>();
   cats = new Map<string, Cat>();
   monitors: NonNullable<InitMessage["monitors"]> = [];
   layout: LayoutView | null = null;
@@ -78,6 +79,7 @@ export class World {
     this.sources = m.sources;
     this.monitors = m.monitors ?? [];
     this.people.clear();
+    this.chatResults.clear();
     this.cats.clear();
     clearPeopleCache();
     for (const p of m.people) this.people.set(p.id, p);
@@ -102,7 +104,14 @@ export class World {
       this.people.set(p.id, p);
     }
     for (const c of m.cats ?? []) this.cats.set(c.id, c);
-    for (const id of m.gone ?? []) this.people.delete(id);
+    for (const { participants: [a, b], delta } of m.conversations ?? []) {
+      this.chatResults.set(a, { delta, start: m.now, partner: b });
+      this.chatResults.set(b, { delta, start: m.now, partner: a });
+    }
+    for (const id of m.gone ?? []) {
+      this.people.delete(id);
+      this.chatResults.delete(id);
+    }
     if (m.board) this.board = m.board;
     if (m.totals) this.totals = m.totals;
     if (m.company) this.company = m.company.name;

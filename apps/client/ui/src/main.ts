@@ -47,7 +47,7 @@ const world = new World({
 renderer = new Renderer(world, $<HTMLCanvasElement>("#office"), {
   onSelect: () => panel?.refresh(),
 });
-panel = new Panel(world, renderer);
+panel = new Panel(world, renderer, message => connection.send(message));
 if (params.has("hour")) renderer.hourOverride = Number(params.get("hour"));
 
 let incompatible = false;
@@ -65,6 +65,7 @@ const connection = connect(relayUrl(), {
     if (incompatible) return;
     if (m.t === "init") world.init(m);
     else if (m.t === "patch") world.patch(m);
+    else if (m.t === "agentEditResult") panel!.editResult(m);
     else if (m.t === "sources") world.setSources(m.sources);
   },
   online: (up, reason) => {
@@ -99,6 +100,7 @@ else if (innerWidth < 760) setWide(true);
 
 addEventListener("keydown", (e) => {
   const target = e.target as HTMLElement;
+  if (target.closest(".agent-editor")) return;
   if (target.matches("input, select")) {
     if (e.key === "Escape") {
       panel!.clearSearch();

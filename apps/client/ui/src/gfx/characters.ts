@@ -23,9 +23,9 @@ export interface Extras {
   santa?: boolean;
 }
 
-export function personSprite(id: string, look: Look, dir: number, pose: Pose, frame: number, blink: boolean, mug: boolean, extras: Extras = {}): HTMLCanvasElement {
+export function personSprite(id: string | null, look: Look, dir: number, pose: Pose, frame: number, blink: boolean, mug: boolean, extras: Extras = {}): HTMLCanvasElement {
   const key = `${!!extras.customArms}|${!!extras.feetUp}|${id}|${dir}|${pose}|${frame}|${blink}|${mug}|${extras.carry ? 1 : 0}${extras.santa ? 1 : 0}`;
-  const hit = people.get(key);
+  const hit = id !== null && people.get(key);
   if (hit) return hit;
   if (people.size > 6000) people.clear();
 
@@ -185,7 +185,7 @@ export function personSprite(id: string, look: Look, dir: number, pose: Pose, fr
   o.fillRect(0, 0, 34, 48);
   o.globalCompositeOperation = "source-over";
   o.drawImage(raw, 0, 0);
-  people.set(key, out);
+  if (id !== null) people.set(key, out);
   return out;
 }
 

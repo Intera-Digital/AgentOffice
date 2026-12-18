@@ -8,6 +8,8 @@
  * resulting office to clients.
  */
 
+export { conversationPercent } from "./personality.ts";
+
 /**
  * Bumped on breaking wire changes. Apps refuse to talk across a mismatch
  * instead of misbehaving, since server, client and connectors are deployed
@@ -242,7 +244,25 @@ export type PersonStatus = AgentState | "leaving";
 
 export type Point = [number, number];
 
+export type Gender = "male" | "female";
+
+export interface EditAgent {
+  t: "editAgent";
+  id: string;
+  name: string;
+  gender?: Gender;
+  look?: import("./appearance.ts").Appearance;
+}
+
+export interface AgentEditResult {
+  t: "agentEditResult";
+  id: string;
+  error?: string;
+}
+
 export interface PersonView {
+  gender?: Gender;
+  temporary?: boolean;
   id: string;
   /** Not an agent: the office manager, or a visitor (courier, guest) passing through. */
   kind?: "manager" | "visitor" | "owner";
@@ -335,7 +355,7 @@ export interface LayoutItem {
   /** For desks: who sits there. */
   agent?: string | null;
   /** Identity for a reserved desk while its agent is away. */
-  deskOwner?: { name: string; role: string; source: string };
+  deskOwner?: { name: string; role: string; source: string; level: number };
   /**
    * For meeting chairs: which way the sitter faces (0 = +x, 2 = −x).
    * For glass panels: 0 runs along x, 1 runs along y.
@@ -357,7 +377,15 @@ export interface RoomView {
   h: number;
 }
 
+/** Only remove the section if its roster still matches the one reviewed. */
+export interface DeletePod {
+  t: "deletePod";
+  key: string;
+  members: string[];
+}
+
 export interface PodView {
+  members: string[];
   key: string;
   name: string;
   x: number;
@@ -437,6 +465,8 @@ export interface InitMessage {
 }
 
 export interface PatchMessage {
+  /** One-shot results, including chats at the relationship score limits. */
+  conversations?: Array<{ participants: [string, string]; delta: 1 | -1 }>;
   monitors?: MonitorView[];
   t: "patch";
   now: number;
@@ -462,4 +492,4 @@ export interface SourcesMessage {
   sources: SourceView[];
 }
 
-export type ServerMessage = InitMessage | PatchMessage | SourcesMessage;
+export type ServerMessage = InitMessage | PatchMessage | SourcesMessage | AgentEditResult;

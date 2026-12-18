@@ -116,6 +116,9 @@ const http = createServer(async (req, res) => {
 
 const local = new WebSocketServer({ noServer: true });
 http.on("upgrade", (req: IncomingMessage, socket, head) => {
+  // A third-party page must not be able to send commands through a logged-in socket.
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return socket.destroy();
   if (new URL(req.url ?? "/", "http://client").pathname !== "/ws") return socket.destroy();
   local.handleUpgrade(req, socket, head, (ws) => relay(ws));
 });

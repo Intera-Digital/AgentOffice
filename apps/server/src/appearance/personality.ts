@@ -13,7 +13,20 @@ export interface Trait {
   lines: string[];
 }
 
-export const TRAITS: Readonly<Record<string, Trait>> = {
+export const PERSONALITY_TAGS: Readonly<Record<string, Trait>> = {
+  Lazy: { likes: { nap: 5, desk: 2 }, lines: ["Can that wait until tomorrow?"] },
+  Loud: { likes: { chat: 4, cooler: 2 }, lines: ["GUESS WHAT!"] },
+  Quiet: { likes: { read: 4, window: 2 }, lines: ["Just listening."] },
+  Friendly: { likes: { chat: 3, cooler: 3 }, lines: ["How’s your day going?"] },
+  Patient: { likes: { window: 2, read: 1 }, lines: ["Take your time."] },
+  Curious: { likes: { board: 3, window: 2 }, lines: ["How does that work?"] },
+  Playful: { likes: { cat: 5, chat: 2 }, lines: ["Anyone up for a game?"] },
+  Focused: { likes: { desk: 5, read: 2 }, lines: ["One thing at a time."] },
+  Dreamy: { likes: { window: 5, nap: 2 }, lines: ["Imagine if we could fly."] },
+  Grumpy: { likes: { coffee: 5, desk: 1 }, lines: ["Give me a minute."] },
+};
+
+export const LEGACY_TRAITS: Readonly<Record<string, Trait>> = {
   "Coffee addict": { likes: { coffee: 7 }, lines: ["One more coffee.", "This is my third. Today."] },
   "Tea, never coffee": { likes: { coffee: 3, window: 1 }, lines: ["Who moved the kettle?"] },
   "Professional napper": { likes: { nap: 6 }, lines: ["Just resting my eyes.", "Five minutes."] },
@@ -30,6 +43,8 @@ export const TRAITS: Readonly<Record<string, Trait>> = {
   "Quietly competitive": { likes: { board: 3, desk: 2 }, lines: ["Not that anyone’s counting."] },
 };
 
+
+export const TRAITS: Readonly<Record<string, Trait>> = { ...LEGACY_TRAITS, ...PERSONALITY_TAGS };
 
 const BASE_LIKES: Record<Activity, number> = { desk: 2, coffee: 1, window: 1, chat: 0.8, read: 0.5, board: 0.5, cat: 0.4, nap: 0.3, cooler: 1 };
 
