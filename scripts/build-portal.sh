@@ -1,13 +1,32 @@
 #!/usr/bin/env bash
 set -eo pipefail
-if [[ $# -ne 0 && ( $# -ne 2 || "$1" != "--flash" || -z "$2" ) ]]; then
-  echo "Usage: npm run portal:flash -- /dev/cu.usbmodemXXXX" >&2
+usage() {
+  echo "Usage: npm run portal:{build,ports,verify} or npm run portal:{flash,monitor} -- PORT [--dry-run]" >&2
   exit 2
-fi
-flash_port="${2:-}"
+}
+action="${1:---build}"
+port="${2:-}"
+dry_run=false
+case "$action" in
+  --build|--ports|--verify) [[ $# -le 1 ]] || usage ;;
+  --flash|--monitor)
+    [[ -n "$port" && "$port" != -* && "$port" != *[[:space:]]* ]] || usage
+    if [[ $# == 3 && "$3" == --dry-run ]]; then dry_run=true
+    elif [[ $# != 2 ]]; then usage
+    fi ;;
+  *) usage ;;
+esac
 set --
 cd "$(dirname "$0")/../apps/portal"
-node ../../scripts/portal-sprites.mjs
+out=../../dist/portal
+image=agent-office-1.75C.bin
+verify_image() {
+  (cd "$out" && shasum -a 256 -c "$image.sha256")
+}
+if [[ "$action" == --verify ]]; then
+  verify_image
+  exit 0
+fi
 if ! command -v idf.py >/dev/null; then
   sdk="${IDF_PATH:-$HOME/esp/esp-idf-v5.5.5}"
   if [[ ! -f "$sdk/export.sh" ]]; then
@@ -19,6 +38,28 @@ if ! command -v idf.py >/dev/null; then
   fi
   source "$sdk/export.sh"
 fi
+if [[ "$action" == --ports ]]; then
+  python -m serial.tools.list_ports -v
+  exit 0
+fi
+
+run_device() {
+  if [[ "$dry_run" == true ]]; then
+    printf 'Dry run. No serial connection opened. Command: idf.py -p %q %s\n' "$port" "$1"
+  else
+    idf.py -p "$port" "$1"
+  fi
+}
+if [[ "$action" == --monitor ]]; then
+  if [[ ! -f build/agent_office_portal.elf ]]; then
+    echo "Run npm run portal:build first to generate the ELF for serial monitoring." >&2
+    exit 1
+  fi
+  run_device monitor
+  exit 0
+fi
+
+node ../../scripts/portal-sprites.mjs
 if [[ ! -f main/settings.h ]]; then echo "// Use on-device setup" > main/settings.h; fi
 # Existing IDF builds cache the old disabled value even after defaults change.
 if [[ -f sdkconfig ]] && grep -q '^# CONFIG_LV_USE_QRCODE is not set' sdkconfig; then
@@ -31,7 +72,13 @@ import json
 from pathlib import Path
 build = Path("build")
 image = (build / "merged-binary.bin").read_bytes()
-parts = json.loads((build / "flasher_args.json").read_text())["flash_files"]
+manifest = json.loads((build / "flasher_args.json").read_text())
+parts = manifest["flash_files"]
+if (manifest["extra_esptool_args"]["chip"] != "esp32s3" or
+        manifest["flash_settings"]["flash_size"] != "32MB" or
+        set(parts) != {"0x0", "0x8000", "0x10000"}):
+    raise SystemExit("Unexpected target or flash layout for the Waveshare 1.75C")
+
 for address, filename in parts.items():
     offset = int(address, 0)
     data = (build / filename).read_bytes()
@@ -39,13 +86,12 @@ for address, filename in parts.items():
         raise SystemExit(f"Image verification failed for {filename} at {address}")
     print(f"Verified {filename} at {address}")
 PYTHON
-out=../../dist/portal
 mkdir -p "$out"
-image=agent-office-1.75C.bin
 cp build/merged-binary.bin "$out/$image"
 (cd "$out" && shasum -a 256 "$image" > "$image.sha256")
+verify_image
 echo "Ready at dist/portal/$image (ESP32-S3-Touch-AMOLED-1.75C, offset 0x0)"
-if [[ -n "$flash_port" ]]; then
+if [[ "$action" == --flash ]]; then
   # IDF writes the three individual images, leaving the NVS partition alone.
-  idf.py -p "$flash_port" flash
+  run_device flash
 fi
