@@ -1,0 +1,167 @@
+name: Build & Release
+run-name: Build & Release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (e.g. 1.2.3 or v1.2.3)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Validate version and reject existing tags
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          version=$(node scripts/release-version.mjs "$INPUT_VERSION")
+          existing=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [[ -n "$existing" ]]; then
+            echo "::error::Tag v$version already exists"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          node scripts/release-version.mjs "$version" --stamp
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node --test scripts/release-version.test.mjs
+      - run: npm test
+
+  apps:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: windows-2025, target: win32-x64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Package native applications
+        run: |
+          test "$(node -p "process.platform+'-'+process.arch")" = "$TARGET"
+          node scripts/release-version.mjs "$VERSION" --stamp
+          npm ci
+          npm run package
+      - name: Smoke-test every executable and archive it
+        run: |
+          mkdir release
+          bins=(dist/bin/agent-office-*)
+          test "${#bins[@]}" -eq 6
+          for bin in "${bins[@]}"; do
+            actual=$("$bin" --version)
+            test "${actual%$'\r'}" = "$VERSION"
+          done
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z a -tzip "release/agent-office-v$VERSION-$TARGET.zip" ./dist/bin/*.exe
+          else
+            tar -czf "release/agent-office-v$VERSION-$TARGET.tar.gz" -C dist/bin .
+          fi
+          if [[ "$TARGET" == linux-x64 ]]; then
+            for js in dist/js/*.cjs; do test "$(node "$js" --version)" = "$VERSION"; done
+            tar -czf "release/agent-office-v$VERSION-node.tar.gz" -C dist/js .
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-${{ matrix.target }}
+          path: release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  portal:
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Prepare ESP-IDF and simulator dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev ninja-build flex bison gperf libusb-1.0-0 python3-venv
+          git clone --recursive --shallow-submodules --depth 1 --branch v5.5.5 https://github.com/espressif/esp-idf.git "$HOME/esp/esp-idf-v5.5.5"
+          "$HOME/esp/esp-idf-v5.5.5/install.sh" esp32s3
+      - name: Build and verify the Waveshare 1.75C image
+        run: |
+          test ! -e apps/portal/main/settings.h
+          node scripts/release-version.mjs "$VERSION" --stamp
+          npm ci
+          npm run portal:build
+          test "$(jq -r .project_version apps/portal/build/project_description.json)" = "$VERSION"
+          npm run portal:test
+          cd dist/portal
+          shasum -a 256 -c agent-office-1.75C.bin.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-portal
+          path: dist/portal/agent-office-1.75C.bin*
+          if-no-files-found: error
+
+  publish:
+    needs: [check, apps, portal]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-v${{ needs.check.outputs.version }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+      - name: Verify the complete set before tagging
+        working-directory: release
+        run: |
+          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64 node; do
+            tar -tzf "agent-office-v$VERSION-$target.tar.gz" >/dev/null
+          done
+          unzip -tq "agent-office-v$VERSION-win32-x64.zip"
+          sha256sum -c agent-office-1.75C.bin.sha256
+          sha256sum -- *.tar.gz *.zip *.bin > SHA256SUMS
+      - name: Tag the selected commit and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+          gh release create "$tag" release/* --verify-tag --draft --generate-notes \
+            --title "Agent Office $tag" \
+            --notes "Choose the archive for your OS and architecture. The node bundle requires Node.js 22 or later. The merged firmware is only for Waveshare ESP32-S3-Touch-AMOLED-1.75C and overwrites saved pairing. See the [Portal guide](https://github.com/$GITHUB_REPOSITORY/blob/$tag/apps/portal/README.md)."
+          gh release edit "$tag" --draft=false

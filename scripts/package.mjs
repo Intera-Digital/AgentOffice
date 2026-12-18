@@ -11,9 +11,10 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const at = (...p) => join(root, ...p);
 const jsOnly = process.argv.includes("--js-only");
 const exe = process.platform === "win32" ? ".exe" : "";
@@ -66,7 +67,7 @@ export function getAsset(path) {
 }
 
 const version = JSON.parse(readFileSync(at("package.json"), "utf8")).version;
-const { APP_VERSION } = await import(at("packages/protocol/src/index.ts"));
+const { APP_VERSION } = await import(pathToFileURL(at("packages/protocol/src/index.ts")).href);
 if (APP_VERSION !== version) throw new Error(`package.json is ${version} but protocol APP_VERSION is ${APP_VERSION}; keep them in step`);
 
 console.log("Building the client UI…");
@@ -104,7 +105,7 @@ for (const app of APPS) {
   copyFileSync(process.execPath, bin);
   chmodSync(bin, 0o755); // the source binary may be read-only (e.g. Homebrew)
   if (process.platform === "darwin") execFileSync("codesign", ["--remove-signature", bin]);
-  execFileSync(at("node_modules/.bin/postject"), [
+  execFileSync(process.execPath, [at("node_modules/postject/dist/cli.js"),
     bin, "NODE_SEA_BLOB", blob,
     "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2",
     ...(process.platform === "darwin" ? ["--macho-segment-name", "NODE_SEA"] : []),

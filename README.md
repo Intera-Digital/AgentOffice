@@ -105,6 +105,25 @@ npm run paperclip
 
 The preview shows what the connector reads. Leave the final command running to see Paperclip agents and their activities in the office. See [Paperclip](#paperclip) for board key creation and company filtering.
 
+## Build & Release
+
+In GitHub, open **Actions → Build & Release → Run workflow**, select the branch to release (normally `main`), and enter a version such as `1.2.3` or `v1.2.3`. Both produce the tag `v1.2.3`. Use three numeric components without leading zeros. Existing tags are rejected.
+
+The workflow tests the selected commit, builds and checks the version of each executable, and verifies the Portal image. Once all builds succeed it tags that exact commit, uploads the assets to a draft GitHub Release and publishes it. It needs permission to create tags and releases with the repository's built-in GitHub token. If publishing fails after tagging, check the draft and the run's artifacts before retrying. The workflow will not move an existing tag.
+
+| Release asset | Contents |
+| --- | --- |
+| `agent-office-vX.Y.Z-linux-{x64,arm64}.tar.gz` | Linux executables, one archive per architecture |
+| `agent-office-vX.Y.Z-darwin-{x64,arm64}.tar.gz` | macOS executables for Intel or Apple Silicon |
+| `agent-office-vX.Y.Z-win32-x64.zip` | Windows x64 executables |
+| `agent-office-vX.Y.Z-node.tar.gz` | Portable JavaScript bundles for Node.js 22 or later |
+| `agent-office-1.75C.bin` and `.bin.sha256` | [Waveshare 1.75C firmware](apps/portal/README.md#flash-a-transferred-image-without-the-project). Flashing this merged image overwrites pairing. |
+| `SHA256SUMS` | SHA-256 checksums for all archives and firmware |
+
+Each app archive includes the server, desktop client, dummy connector and Claude Code, Paperclip and GitHub connectors. Native apps are not notarized or publisher-signed.
+
+The input version is applied in disposable build checkouts. The tagged source keeps its development version and wire protocol. To reproduce a release locally, check out the tag in a clean working copy and run `node scripts/release-version.mjs 1.2.3 --stamp` with that release's version before installing dependencies and building. This edits the manifests, lockfile, shared app version and ESP-IDF version file.
+
 ## Building the apps
 
 ```bash
@@ -491,7 +510,7 @@ scripts/
   run.mjs                   runs server + client together (npm start / npm run dev)
 ```
 
-`npm test` runs the tests and `npm run typecheck` runs the type checks. When you release, bump the version in the root `package.json` and in `packages/protocol` (`APP_VERSION`) together; `npm run package` refuses to build if they differ. Bump `PROTOCOL_VERSION` only for wire changes that older apps would misread.
+`npm test` runs the tests and `npm run typecheck` runs the type checks. For a manual development version change, bump the version in the root `package.json` and in `packages/protocol` (`APP_VERSION`) together; `npm run package` refuses to build if they differ. Bump `PROTOCOL_VERSION` only for wire changes that older apps would misread.
 
 ## Agent Office Portal
 
