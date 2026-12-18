@@ -17,6 +17,7 @@ export function clearPeopleCache(): void {
 export interface Extras {
   /** Carrying a parcel in both arms. */
   carry?: boolean;
+  cleaning?: boolean;
   customArms?: boolean;
   feetUp?: boolean;
   /** Seasonal headwear. */
@@ -24,7 +25,7 @@ export interface Extras {
 }
 
 export function personSprite(id: string | null, look: Look, dir: number, pose: Pose, frame: number, blink: boolean, mug: boolean, extras: Extras = {}): HTMLCanvasElement {
-  const key = `${!!extras.customArms}|${!!extras.feetUp}|${id}|${dir}|${pose}|${frame}|${blink}|${mug}|${extras.carry ? 1 : 0}${extras.santa ? 1 : 0}`;
+  const key = `${!!extras.cleaning}|${!!extras.customArms}|${!!extras.feetUp}|${id}|${dir}|${pose}|${frame}|${blink}|${mug}|${extras.carry ? 1 : 0}${extras.santa ? 1 : 0}`;
   const hit = id !== null && people.get(key);
   if (hit) return hit;
   if (people.size > 6000) people.clear();
@@ -77,7 +78,7 @@ export function personSprite(id: string | null, look: Look, dir: number, pose: P
       px(6, body + 4, 3, 2, L.skin);
       px(8, body + 1, 4, 5, "#fff");
       px(8, body + 1, 4, 1, "#6b3a2a");
-    } else {
+    } else if (!extras.cleaning) {
       px(5, body + 1, 2, 8 - swing, L.shirt2);
       px(5, body + 8 - swing, 2, 2, L.skin);
     }

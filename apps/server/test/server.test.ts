@@ -625,6 +625,161 @@ test("a guest chats with the manager, then leaves by the lift", () => {
   assert.ok(!office.init().people.some((p) => p.kind === "visitor"));
 });
 
+test("cleaners work three areas, return to the lift and leave quietly", () => {
+  const { hub, office } = staffed(undefined, { visitors: 0 });
+  hub.ingest({ source: "cc", events: [{ type: "agent.hello", agent: "a", name: "Ada", team: "T" }] }, 1000);
+  let t = 1060;
+  run(office, 1000, 60);
+  for (const kind of ["vacuum", "mop"] as const) {
+    office.visit(kind);
+    const worker = office.init().people.find(p => p.cleaning === kind)!;
+    assert.equal(worker.kind, "visitor");
+    const stops = new Set<string>();
+    let returned = false;
+    for (const end = t + 120; t < end; t += 0.25) {
+      office.tick(t);
+      const p = find(office, worker.id);
+      if (!p) break;
+      if (!p.path) stops.add([p.x, p.y].join(","));
+      if (stops.size === 3 && near(dest(p), [worker.x, worker.y])) returned = true;
+    }
+    assert.equal(stops.size, 3);
+    assert.ok(returned);
+    assert.ok(!find(office, worker.id));
+  }
+  assert.ok(!office.init().feed.some(f => f.type === "visitor"));
+});
+
+test("scheduled cleaners alternate and stop when visitors are disabled", () => {
+  const { hub, office, store } = staffed(undefined, { visitors: 2 });
+  hub.ingest({ source: "cc", events: [{ type: "agent.hello", agent: "a", name: "Ada", team: "T" }] }, 1000);
+  const seen = new Map<string, string>();
+  for (let t = 1001; t <= 1500; t++) {
+    office.tick(t);
+    for (const p of office.init().people) if (p.cleaning) seen.set(p.id, p.cleaning);
+  }
+  assert.deepEqual([...seen.values()].slice(0, 2), ["vacuum", "mop"]);
+  office.setOffice({ ...hub.settings(store.config, "UTC"), visitors: 0 });
+  for (let t = 1501; t <= 1800; t++) {
+    office.tick(t);
+    assert.ok(office.init().people.every(p => !p.cleaning || seen.has(p.id)));
+  }
+});
+
+function visitorOffice(timezone = "UTC", visitors = 0) {
+  const { store } = setup();
+  const office = new Office({ name: "Test", timezone, speed: 2, random: () => 0.02 });
+  const hub = new Hub(store, office, quiet);
+  office.setOffice({ ...hub.settings(store.config, timezone), visitors, pet: "none", seasonal: false });
+  office.tick(1000);
+  hub.ingest({ source: "cc", events: ["a", "b", "c"].map(agent => ({ type: "agent.hello", agent })) }, 1000);
+  run(office, 1000, 40);
+  return { office, hub };
+}
+
+test("special visitors rotate, respect local night hours and stop at zero", () => {
+  function visits(zone: string, interval: number) {
+    const { office } = visitorOffice(zone, interval);
+    const seen = new Set<string>();
+    for (let t = 1041; t < 2800; t++) {
+      office.tick(t);
+      const active = office.init().people.filter(p => p.visitor);
+      assert.ok(active.length <= 1);
+      if (active.length) seen.add(active[0].visitor!);
+    }
+    return [...seen].sort();
+  }
+  const daytime = ["candidate", "maintenance", "pest", "photographer", "pizza", "window"];
+  assert.deepEqual(visits("Pacific/Auckland", 4), daytime);
+  assert.deepEqual(visits("UTC", 4), [...daytime, "guard"].sort());
+  assert.deepEqual(visits("UTC", 0), []);
+});
+
+test("the window cleaner stays outside and the patrol, repair and mouse chase finish", () => {
+  const { office } = visitorOffice();
+  let t = 1040;
+  for (const kind of ["window", "guard", "maintenance", "pest"] as const) {
+    office.visit(kind);
+    const v = office.init().people.find(p => p.visitor === kind)!;
+    assert.equal(v.kind, "visitor");
+    const stops = new Set<string>();
+    let repaired = false;
+    let chased = false;
+    for (const end = t + 120; t < end; t += 0.25) {
+      office.tick(t);
+      const p = find(office, v.id);
+      if (!p) break;
+      if (!p.path) stops.add([p.x, p.y].join(","));
+      if (kind === "window") {
+        assert.equal(p.path, null);
+        assert.ok(office.init().layout.items.some(i => i.k === "window" && i.x === p.x && i.y === p.y));
+      }
+      if (p.icon === "gear") repaired = true;
+      if ((p.pace ?? 1) > 1) chased = true;
+    }
+    if (kind === "guard") assert.ok(stops.size >= 3);
+    if (kind === "maintenance") assert.ok(repaired);
+    if (kind === "pest") assert.ok(chased);
+    assert.ok(!find(office, v.id));
+  }
+});
+
+test("a candidate waits at reception and interviews with the manager in a reserved room", () => {
+  const { office, hub } = visitorOffice();
+  office.visit("candidate");
+  const guest = office.init().people.find(p => p.visitor === "candidate")!;
+  const room = office.init().layout.rooms![0];
+  let waited = false, seated = false;
+  for (let t = 1040; t < 1160; t += 0.25) {
+    office.tick(t);
+    const p = find(office, guest.id);
+    if (!p) break;
+    if (p.icon === "dots") waited = true;
+    if (!seated && p.pose === "sit" && find(office, "office:manager")!.pose === "sit") {
+      assert.ok(waited);
+      assert.ok(p.x > room.x && p.x < room.x + room.w && p.y > room.y && p.y < room.y + room.h);
+      seated = true;
+      hub.ingest({ source: "cc", events: ["a", "b"].map(agent => ({
+        type: "agent.status", agent, state: "working", task: { id: "pair", title: "Pair" },
+      })) }, t);
+      assert.ok(!find(office, "cc:a")!.act.includes(room.name));
+    }
+  }
+  assert.ok(seated);
+  assert.ok(!find(office, guest.id));
+  run(office, 1160, 20);
+  assert.ok(find(office, "cc:a")!.act.includes(room.name));
+  office.visit("candidate");
+  assert.ok(!office.init().people.some(p => p.visitor === "candidate"), "no free room");
+});
+
+for (const kind of ["pizza", "photographer"] as const) {
+  test(`${kind} gathers idle people only and work interrupts the group`, () => {
+    const { office, hub } = visitorOffice();
+    const work = (agent: string, t: number) => hub.ingest({ source: "cc", events: [
+      { type: "agent.status", agent, state: "working", task: { id: agent, title: "Busy" } },
+    ] }, t);
+    work("c", 1040);
+    office.visit(kind);
+    let joined = false, action = false;
+    for (let t = 1040; t < 1160; t += 0.25) {
+      office.tick(t);
+      const v = office.init().people.find(p => p.visitor === kind);
+      if (v?.effect === (kind === "pizza" ? "serve" : "flash")) action = true;
+      assert.equal(find(office, "cc:c")!.effect, undefined);
+      if (!joined && find(office, "cc:a")!.effect && find(office, "cc:b")!.effect) {
+        assert.equal(find(office, "cc:a")!.effect, kind === "pizza" ? "slice" : "pose");
+        joined = true;
+        work("a", t);
+      }
+      if (joined) assert.equal(find(office, "cc:a")!.effect, undefined);
+    }
+    assert.ok(joined && action);
+    assert.equal(find(office, "cc:a")!.pose, "type");
+    assert.ok(!office.init().people.some(p => p.visitor));
+  });
+}
+
 test("visitors turn up about as often as office.visitors says", () => {
   const { hub, office } = staffed(undefined, { visitors: 10 });
   hub.ingest({ source: "cc", events: [{ type: "agent.hello", agent: "a", name: "Ada", team: "T" }] }, 1000);
@@ -902,6 +1057,94 @@ test("a parcel for you: the manager signs for it, takes it through your door and
   assert.ok(held, "you hold the parcel for a moment");
   assert.ok(!find(office, "office:owner")!.say, "you say nothing");
   assert.ok(t < 1300, "and the manager comes back out");
+});
+
+test("the WC has a full wall, a single entrance and reachable stalls and sinks", () => {
+  for (const n of [1, 4, 5, 15, 40]) {
+    const layout = buildLayout(teamOf(n), roomsFor(n), { reception: true, season: "christmas" });
+    const wc = layout.areas.find(a => a.kind === "bathroom")!;
+    const door = layout.items.find(i => i.k === "wcdoor")!;
+    assert.equal(layout.stalls.length, Math.ceil(n / 4));
+    assert.equal(layout.sinks.length, 2);
+    assert.equal(door.y, wc.y + wc.h);
+    assert.ok(door.x + 1.4 < layout.items.find(i => i.k === "reception")!.x);
+    assert.ok(layout.items.some(i => i.k === "wall" && i.fullHeight && i.y === door.y && i.x === wc.x));
+    const route = makeRouter(layout);
+    for (const target of [...layout.stalls, ...layout.sinks]) {
+      const path = route(...layout.lift, ...target);
+      assert.deepEqual(path.at(-1), target);
+      const crossing = path.findIndex(p => p[1] < door.y);
+      assert.ok(crossing > 0);
+      const [x, y] = path[crossing - 1];
+      const [ex, ey] = path[crossing];
+      const through = x + (ex - x) * (door.y - y) / (ey - y);
+      assert.ok(through >= door.x && through <= door.x + 1.4, "walks through the WC doorway");
+    }
+  }
+});
+
+test("stall capacity survives a smaller roster and a restart", () => {
+  const { hub, office } = setup();
+  hub.ingest({ source: "cc", events: Array.from({ length: 9 }, (_, i) => ({ type: "agent.hello", agent: String(i) })) }, 1000);
+  for (let i = 0; i < 8; i++) office.dismiss("cc:" + i, true);
+  run(office, 1000, 90);
+  const saved = JSON.parse(JSON.stringify(office.save()));
+  const restored = new Office({ name: "Test", timezone: "UTC", speed: 2, saved });
+  for (const o of [office, restored]) {
+    assert.equal(o.init().layout.items.filter(i => i.k === "stall").length, 3);
+  }
+});
+
+function bathroomOffice() {
+  const { store } = setup();
+  // Always choose a bathroom break when a stall is free.
+  const office = new Office({ name: "Test", timezone: "UTC", speed: 2, pet: "none", random: () => 0.97 });
+  const hub = new Hub(store, office, quiet);
+  office.tick(1000);
+  hub.ingest({ source: "cc", events: ["a", "b"].map(agent => ({ type: "agent.hello", agent })) }, 1000);
+  for (let t = 1000; t < 1100; t += 0.25) {
+    office.tick(t);
+    const people = office.init().people;
+    assert.ok(people.filter(p => p.act === "Bathroom break").length <= 1, "a reservation excludes other agents");
+    const inside = people.find(p => p.occupiedStall === 0);
+    if (inside) return { hub, office, id: inside.id, t };
+  }
+  assert.fail("no bathroom break");
+}
+
+test("an idle agent occupies a cubicle for ten seconds, washes, then returns to the desk", () => {
+  const { office, id, t } = bathroomOffice();
+  run(office, t, 9.75);
+  assert.equal(find(office, id)!.occupiedStall, 0);
+  office.tick(t + 10);
+  assert.equal(find(office, id)!.occupiedStall, undefined);
+  let washed = false;
+  for (let now = t + 10.25; now < t + 70; now += 0.25) {
+    office.tick(now);
+    const p = find(office, id)!;
+    if (p.washing) {
+      washed = true;
+      assert.ok(office.init().layout.items.some(i => i.k === "sink" && near([p.x, p.y], [i.x + 0.72, i.y + 1.3])));
+    }
+    if (p.pose === "sit" && near([p.x, p.y], p.seat!)) return assert.ok(washed);
+  }
+  assert.fail("did not return to desk");
+});
+
+test("new work interrupts a bathroom break and releases the stall", () => {
+  const { office, hub, id, t } = bathroomOffice();
+  hub.ingest({ source: "cc", events: [{ type: "agent.status", agent: id.slice(3), state: "working", task: { id: "t", title: "Fix" } }] }, t + 1);
+  assert.equal(find(office, id)!.occupiedStall, undefined);
+  let reused = false;
+  for (let now = t + 1; now < t + 100; now += 0.25) {
+    office.tick(now);
+    const p = find(office, id)!;
+    assert.equal(p.st, "working");
+    assert.ok(!p.washing);
+    if (office.init().people.some(o => o.id !== id && o.occupiedStall === 0)) reused = true;
+  }
+  assert.ok(reused);
+  assert.equal(find(office, id)!.pose, "type");
 });
 
 test("the server room is built on behind the back wall by the lift, racks inside, with a door from the office, and you can walk in", () => {
