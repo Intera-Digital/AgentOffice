@@ -239,7 +239,9 @@ export class Panel {
     const w = this.world;
     const card = $("#card");
     if (this.editor) {
-      if (this.renderer.selected === this.editor.id && w.people.has(this.editor.id)) return;
+      const current = w.people.get(this.editor.id);
+      if (this.renderer.selected === this.editor.id && current && current.nameLocked === this.editor.nameLocked) return;
+      this.cardKey = "";
       this.editor = undefined;
     }
     if (this.renderer.selected !== this.detailsId || !w.people.has(this.detailsId ?? "")) this.detailsId = undefined;
@@ -325,7 +327,7 @@ export class Panel {
     if (this.detailsId === p.id) {
       const peers = [...w.people.values()].filter(q => !q.kind && q.id !== p.id)
         .sort((a, b) => a.name.localeCompare(b.name));
-      const key = JSON.stringify(["relationships", p.id, p.name, p.gender, p.look, p.traits, p.relationships, peers.map(q => [q.id, q.name, q.look, q.traits])]);
+      const key = JSON.stringify(["relationships", p.id, p.name, p.nameLocked, p.gender, p.look, p.traits, p.relationships, peers.map(q => [q.id, q.name, q.look, q.traits])]);
       if (key === this.cardKey) return;
       this.cardKey = key;
       const back = el("button", "", "← Back");
@@ -348,7 +350,7 @@ export class Panel {
         el("p", "role", "−10 to +10 · Successful chats earn +1, failed chats cost 1."), peers.length ? list : el("p", "", "No other agents in the office."));
       return;
     }
-    const key = JSON.stringify([p.id, p.name, p.gender, p.look, p.act, p.tool, p.st, p.ask, p.task, p.error, p.xp, p.spent, p.tie, p.ok, p.bad, p.done, p.traits]);
+    const key = JSON.stringify([p.id, p.name, p.nameLocked, p.gender, p.look, p.act, p.tool, p.st, p.ask, p.task, p.error, p.xp, p.spent, p.tie, p.ok, p.bad, p.done, p.traits]);
     if (key === this.cardKey) return;
     this.cardKey = key;
 

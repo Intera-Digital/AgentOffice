@@ -110,6 +110,8 @@ export interface HelloEvent {
   type: "agent.hello";
   agent: string;
   name?: string;
+  /** The connector supplies a name that the office editor must leave alone. */
+  nameLocked?: boolean;
   /** On first registration, disambiguate the suggested name against the roster. */
   uniqueName?: boolean;
   role?: string;
@@ -261,6 +263,7 @@ export interface AgentEditResult {
 }
 
 export interface PersonView {
+  nameLocked?: boolean;
   gender?: Gender;
   temporary?: boolean;
   id: string;

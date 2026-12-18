@@ -407,7 +407,7 @@ How Paperclip shows up in the office:
 | Role | Team pod: engineer/CTO/QA/DevOps/security → Engineering, PM/designer → Product, CEO → Leadership, and so on |
 | Monthly spend and budget | Spend and budget on their card |
 
-Agent cards link back to the agent in Paperclip, and tasks link to the issue. Agent keys in `office.yaml` are Paperclip's agent ids (`paperclip:<uuid>`), so renaming an agent in Paperclip keeps its look. Change the `name` in `office.yaml` if you want a different name in the office.
+Agent cards link back to the agent in Paperclip, and tasks link to the issue. Agent keys in `office.yaml` are Paperclip's agent ids (`paperclip:<uuid>`), so renaming an agent in Paperclip keeps its look. Names supplied by Paperclip are read-only in the agent editor. You can still edit gender and randomise appearance.
 
 ### GitHub Actions
 
