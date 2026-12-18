@@ -315,7 +315,7 @@ export const deskSprite = (panel: string, panelShade: string, level = 1) => {
 
 function monitor(c: Ctx, y: number, sticker: string): void {
   box(c, 0.5, y + 0.3, 14, 0.12, 0.15, 4, "#443f4a", "#443f4a", "#332f38");
-  box(c, 0.5, y, 18, 0.12, 0.76, 13, "#6a6470", "#9fe0dd", "#443f4a");
+  box(c, 0.5, y, 18, 0.12, 0.76, 13, "#6a6470", "#514b57", "#443f4a");
   faceX(c, 0.62, y + 0.3, y + 0.46, 23, 26, sticker);
 }
 

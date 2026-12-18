@@ -1,3 +1,5 @@
+import { IdleDirector } from "./idle.ts";
+import { drawIdle, lean } from "./gfx/idle.ts";
 /**
  * Draws the office onto a canvas every frame.
  *
@@ -79,6 +81,7 @@ export class Renderer {
   private dpr = 1;
   private autoFit = true;
   private follow = false;
+  private idle = new IdleDirector();
   private anim = 0;
   private lastFrame = 0;
   private particles: Particle[] = [];
@@ -255,7 +258,7 @@ export class Renderer {
     });
   }
 
-  /** People and racks in the same projected coordinates as the canvas. */
+  /** People, racks and desks in the same projected coordinates as the canvas. */
   private pick(e: PointerEvent): string | number | null {
     const wx = this.camX + (e.offsetX * this.dpr - this.screen.width / 2) / this.zoom;
     const wy = this.camY + (e.offsetY * this.dpr - this.screen.height / 2) / this.zoom;
@@ -283,12 +286,17 @@ export class Renderer {
     if (nearest) return nearest.item!.rack!;
     for (const desk of this.items) {
       const it = desk.item;
-      if (it?.k !== "desk" || it.chair || !it.agent || !it.deskOwner || this.world.people.has(it.agent)) continue;
+      if (it?.k !== "desk" || it.chair || !it.agent) continue;
+      const owner = this.world.people.get(it.agent);
+      if (!owner && !it.deskOwner) continue;
       const dx = wx - desk.px!;
       const dy = wy - desk.py!;
       // Project the 0.95 × 1.8 tile desk from the floor to its 14px top.
-      if (dx < -28.8 || dx > 15.2 || dy < Math.abs(dx) / 2 - 14 ||
-          dy > Math.min(15.2 - dx / 2, 28.8 + dx / 2)) continue;
+      const onDesk = dx >= -28.8 && dx <= 15.2 && dy >= Math.abs(dx) / 2 - 14 &&
+        dy <= Math.min(15.2 - dx / 2, 28.8 + dx / 2);
+      const onMonitor = (y: number) => dx >= (0.5 - y - 0.76) * 16 && dx <= (0.62 - y) * 16 &&
+        dy + dx / 2 >= 8 - 31 && dy + dx / 2 <= 9.92 - 18;
+      if (!onDesk && !onMonitor(0.5) && !(owner && hasPerk(owner.level, "screen2") && onMonitor(1.02))) continue;
       if (!nearest || desk.py! > nearest.py!) nearest = desk;
     }
     return nearest?.item?.agent ?? null;
@@ -347,6 +355,17 @@ export class Renderer {
     return g;
   }
 
+  /** A mostly-steady monitor light with the occasional tiny electronic flutter. */
+  private deskLight(id: string): number {
+    if (this.reduceMotion.matches) return 0.88;
+    let seed = 0;
+    for (let i = 0; i < id.length; i++) seed = (seed * 31 + id.charCodeAt(i)) | 0;
+    const phase = (seed & 255) / 19;
+    const shimmer = Math.sin(this.anim * 7 + phase) * 0.035;
+    const flutter = Math.sin(this.anim * 29 + phase * 3) > 0.94 ? -0.12 : 0;
+    return 0.88 + shimmer + flutter;
+  }
+
   // ─── Frame ─────────────────────────────────────────────────────────────────
 
   private headY(p: Person): number {
@@ -387,6 +406,22 @@ export class Renderer {
     w.setTransform(1, 0, 0, 1, -ox, -oy);
     w.drawImage(this.floor.img, -this.floor.ox, -this.floor.oy);
 
+    // Cast monitor light toward the chair on the floor layer so desks, chairs
+    // and people can occlude it naturally.
+    for (const d of this.items) {
+      const it = d.item!;
+      if (it.k !== "desk" || it.chair || !it.agent) continue;
+      const owner = world.people.get(it.agent);
+      if (!owner || owner.st === "leaving") continue;
+      const [x, y] = iso(it.x - 0.55, it.y + 0.85);
+      if (!visible(x, y, 28)) continue;
+      w.save();
+      w.globalCompositeOperation = "lighter";
+      w.globalAlpha = (0.42 + night * 0.35) * this.deskLight(owner.id);
+      w.drawImage(this.glow("100,215,225", 28), Math.round(x) - 28, Math.round(y) - 21);
+      w.restore();
+    }
+
     // Live wall details: windows follow the sky, the board shows tasks, the door flashes.
     const someoneWaiting = [...world.people.values()].some((p) => p.st === "waiting");
     for (const it of layout.items) {
@@ -418,6 +453,7 @@ export class Renderer {
       const [sx, sy] = iso(x, y);
       if (visible(sx, sy, 20)) list.push({ cat: c, px: Math.round(sx), py: Math.round(sy), x0: x - 0.15, x1: x + 0.15, y0: y - 0.15, y1: y + 0.15 });
     }
+    this.idle.update(world.people, this.anim);
     const grid = new Map<number, Drawable[]>();
     const cell = (x: number, y: number) => ((x / 3) | 0) * 4096 + ((y / 3) | 0);
     for (const d of list) {
@@ -603,7 +639,13 @@ export class Renderer {
       }
       const blink = (this.anim + seed) % 4 < 0.14;
       const extras = { carry: !!p.carry, santa: world.layout?.season === "christmas" && p.look.style !== "cap" };
+      const idle = this.idle.active.get(p.id);
+      if (idle && idle.action !== "hide") {
+        drawIdle(w, p, idle, this.anim, blink, extras, world.people.get(idle.partner ?? ""));
+        return;
+      }
       w.drawImage(personSprite(p.id, p.look, p.go ? p.vd! : p.dir, pose === "sofa" ? "sit" : pose, frame, blink, p.mug, extras), p.px! - 17, p.py! - 42);
+      if (idle) drawIdle(w, p, idle, this.anim, blink, extras);
       return;
     }
     if (d.cat) {
@@ -618,10 +660,27 @@ export class Renderer {
       const owner = it.agent ? world.people.get(it.agent) : undefined;
       const desk = owner ? deskSprite(owner.look.shirt, owner.look.shirt2, owner.level) : deskSprite(...EMPTY_DESK);
       w.drawImage(desk.img, d.px! + desk.x, d.py! + desk.y);
-      if (!owner) return;
+      if (owner && owner.st !== "leaving") {
+        // The screen faces the chair (-x). Show its reflection on the desktop
+        // before drawing the monitor casing and accessories over it.
+        const failed = owner.st === "failed";
+        const rgb = failed ? "255,90,60" : "140,225,220";
+        const light = this.deskLight(owner.id) * (failed && (this.anim * 6) % 2 >= 1 ? 0.5 : 1);
+        w.save();
+        w.translate(d.px!, d.py!);
+        top(w, 0.02, 0.38, 0.48, 1, 14, `rgba(${rgb},${0.48 * light})`);
+        top(w, 0.24, 0.5, 0.26, 0.76, 14, `rgba(${rgb},${0.42 * light})`);
+        w.restore();
+      }
+      if (!it.agent) return;
       const christmas = world.layout?.season === "christmas";
-      const stuff = deskTopSprite(owner.level, owner.look.shirt, christmas);
+      // A reserved desk remains visibly equipped while its agent is away; its
+      // dark screen makes offline state unambiguous.
+      const stuff = owner
+        ? deskTopSprite(owner.level, owner.look.shirt, christmas)
+        : deskTopSprite(1, "#443f4a", false);
       w.drawImage(stuff.img, d.px! + stuff.x, d.py! + stuff.y);
+      if (!owner) return;
       if (christmas && hasPerk(owner.level, "plant")) {
         // The mini tree's own lights.
         const [tx, ty] = iso(MINI_TREE.x, MINI_TREE.y, 0);
@@ -631,18 +690,20 @@ export class Renderer {
           w.fillRect(d.px! + tx + dx, d.py! + ty - dz, 2, 2);
         });
       }
-      if (owner.st === "failed") {
-        // Flashing red screen.
-        w.translate(d.px!, d.py!);
-        faceX(w, 0.62, 0.5, 1.26, 18, 31, (this.anim * 6) % 2 < 1 ? "#c93f26" : "#5a2a24");
-        w.translate(-d.px!, -d.py!);
-      }
       return;
     }
     if (it.chair) {
       const owner = it.agent ? world.people.get(it.agent) : undefined;
       const chair = owner ? chairSprite(owner.level, owner.look.shirt, owner.look.shirt2) : chairSprite();
-      w.drawImage(chair.img, d.px! + chair.x, d.py! + chair.y);
+      const idle = owner && this.idle.active.get(owner.id);
+      if (idle?.action === "fall" || idle?.action === "spin") {
+        w.save();
+        w.translate(d.px!, d.py!);
+        w.rotate(lean(idle, this.anim));
+        if (idle.action === "spin") w.scale(Math.cos((this.anim - idle.start) / idle.duration * 6 * Math.PI), 1);
+        w.drawImage(chair.img, chair.x, chair.y);
+        w.restore();
+      } else w.drawImage(chair.img, d.px! + chair.x, d.py! + chair.y);
       return;
     }
     if (it.k === "officedoor" || it.k === "serverdoor") return this.drawDoor(it);
@@ -695,7 +756,6 @@ export class Renderer {
       else if (it.k === "desk" && !it.chair && it.agent) {
         const p = this.world.people.get(it.agent);
         if (!p) continue;
-        if (p.pose === "type" && !p.path) glow(it.x - 0.3, it.y + 0.9, 20, 46, "140,225,220");
         if (hasPerk(p.level, "lamp") && p.st !== "paused") glow(it.x + 0.2, it.y + 0.2, 20, 34, "255,200,110");
         // A mini Christmas tree on the desk glows too.
         if (this.bulbs.length && hasPerk(p.level, "plant")) glow(it.x + MINI_TREE.x, it.y + MINI_TREE.y, 25, 26, "255,190,120");
