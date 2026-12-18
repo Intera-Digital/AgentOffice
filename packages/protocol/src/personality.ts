@@ -13,12 +13,12 @@ const modifiers = new Map<string, number>([
 export function conversationPercent(a: readonly string[], b: readonly string[]): number {
   const left = new Set(a);
   const right = new Set(b);
-  let chance = 70;
+  let chance = 50;
   for (const tag of left) {
     chance += modifiers.get(tag) ?? 0;
     if (modifiers.has(tag) && right.has(tag)) chance += 6;
   }
   for (const tag of right) chance += modifiers.get(tag) ?? 0;
   if ((left.has("Loud") && right.has("Quiet")) || (left.has("Quiet") && right.has("Loud"))) chance -= 15;
-  return Math.max(10, Math.min(95, chance));
+  return Math.max(25, Math.min(75, chance));
 }

@@ -340,7 +340,7 @@ Runtime history (XP, levels, desk positions, the news feed) lives in `office.sta
 
 On startup the server replaces old personality strings and legacy traits such as `Coffee addict` with new tags in `office.yaml`. It keeps current tags and leaves the agent’s work persona alone. The saved tags persist across restarts.
 
-New tags are Lazy, Loud, Quiet, Friendly, Patient, Curious, Playful, Focused, Dreamy and Grumpy. The profile shows each agent’s tags and their chance of a successful chat with each colleague. Desk and water cooler chats start at 70%. Both agents’ tags adjust the odds, with a bonus of 6 percentage points per shared built-in tag and a penalty of 15 points for a Loud and Quiet pairing. Odds stay between 10% and 95%. Success adds one relationship point and failure subtracts one, with a shared score from −10 to +10.
+New tags are Lazy, Loud, Quiet, Friendly, Patient, Curious, Playful, Focused, Dreamy and Grumpy. The profile shows each agent’s tags and their chance of a successful chat with each colleague. Desk and water cooler chats start with a 50% chance of success. Both agents’ tags adjust the odds, with a bonus of 6 percentage points per shared built-in tag and a penalty of 15 points for a Loud and Quiet pairing. The combined adjustment is capped at ±25 percentage points, so success chances range from 25% to 75%. Success adds one relationship point and failure subtracts one, with a shared score from −10 to +10.
 
 Traits also set where an agent wanders when idle. Fine-tune it with `likes: { coffee: 5, nap: 0, … }` (desk, coffee, window, chat, read, board, cat, nap). `lines:` replaces everything the agent says in speech bubbles (persona lines included).
 
