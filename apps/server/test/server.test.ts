@@ -1,3 +1,4 @@
+import { previewLook, randomAppearance } from "@agent-office/protocol/appearance";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -832,7 +833,7 @@ test("agents keep their desks while their connector is off, and sit back down wh
   const before = ["dm:a", "dm:b", "dm:c"].map(deskOf);
   assert.ok(before.every(Boolean));
   const a = find(office, "dm:a")!;
-  assert.deepEqual(before[0]?.deskOwner, { name: a.name, role: a.role, source: "dm" });
+  assert.deepEqual(before[0]?.deskOwner, { name: a.name, role: a.role, source: "dm", level: a.level });
 
   // The connector shuts down (saying bye), and another just goes quiet.
   hub.ingest({ source: "dm", events: [{ type: "agent.bye", agent: "a" }, { type: "agent.bye", agent: "b" }] }, 1001);
@@ -923,4 +924,114 @@ test("the server room is built on behind the back wall by the lift, racks inside
     const inside = (x: number, y: number) => layout.areas.some((a) => x >= a.x - 0.3 && x <= a.x + a.w + 0.3 && y >= a.y - 0.3 && y <= a.y + a.h + 0.3);
     for (const [x, y] of route(...layout.lift, hall.x + 1, hall.y + hall.h - 1)) assert.ok(inside(x, y), `${n}: (${x}, ${y}) is indoors`);
   }
+});
+
+test("deleting a section keeps offline levels, definitions and progress for the next presence report", () => {
+  const { hub, office, store } = setup();
+  hub.ingest({ source: "dm", events: ["a", "b"].flatMap(agent => [
+    { type: "agent.hello", agent, team: "Tools" },
+    ...[1, 2].map(id => ({ type: "task.done", agent, task: { id: agent + id, title: "Build" } })),
+  ]) }, 1000);
+  hub.ingest({ source: "dm", events: [{ type: "agent.bye", agent: "a" }] }, 1001);
+  run(office, 1001, 120);
+  const before = office.init();
+  assert.equal(before.layout.items.find(i => i.agent === "dm:a")?.deskOwner?.level, 2);
+  const pod = before.layout.pods[0];
+  assert.deepEqual(pod.members, ["dm:a", "dm:b"]);
+  const definitions = structuredClone(store.config.agents);
+  hub.deletePod(pod.key, pod.members);
+  assert.deepEqual(office.init().layout.pods, []);
+  assert.equal(office.has("dm:b"), false);
+  assert.equal(hub.sourceViews()[0].agents, 0);
+  assert.deepEqual(store.config.agents, definitions);
+  const again = new Office({ name: "O", timezone: "UTC", speed: 2, pet: "none", saved: office.save() });
+  const restarted = new Hub(store, again, quiet);
+  assert.equal(again.init().layout.pods.length, 0);
+  restarted.ingest({ source: "dm", present: ["a", "b"] }, 1200);
+  assert.deepEqual(again.init().people.map(p => p.xp), [40, 40]);
+  assert.equal(again.init().layout.pods[0].name, "Tools");
+});
+
+test("a stale deletion cannot remove another section of a split team", () => {
+  const { hub, office } = setup();
+  hub.ingest({ source: "dm", events: Array.from({ length: 13 }, (_, i) =>
+    ({ type: "agent.hello", agent: String(i), team: "Tools" })) }, 1000);
+  const [first, second] = office.init().layout.pods;
+  hub.deletePod(first.key, second.members);
+  assert.equal(office.init().layout.pods.length, 2);
+  hub.deletePod(first.key, first.members);
+  hub.deletePod(first.key, first.members);
+  assert.deepEqual(office.init().layout.pods.map(p => p.members), [second.members]);
+  assert.deepEqual(office.ids(), second.members);
+});
+
+test("clearing Operations during a repair brings the engineer back to finish it", () => {
+  const { hub, office } = setup("uptimeKumaToken: test");
+  office.tick(1000);
+  office.heartbeat("1", "Site", false, 1000);
+  office.heartbeat("1", "Site", true, 1001);
+  const pod = office.init().layout.pods[0];
+  hub.deletePod(pod.key, pod.members);
+  assert.ok(office.has("@ops"));
+  run(office, 1001, 90);
+  assert.equal(office.monitors[0].state, "up");
+});
+
+test("profile edits preserve the agent, progress, custom YAML and the exact preview across restarts", () => {
+  const { hub, office, store, path } = setup(`agents:
+  dm:a:
+    name: Ada
+    team: Platform # same desk
+    role: Builder
+    traits: [Quiet]
+    look: { shirt: "#123456" }
+`);
+  hub.ingest({ source: "dm", events: [{ type: "task.done", agent: "a", task: { id: "1", title: "Build" } }] }, 1000);
+  const before = office.init().people[0];
+  const edit = { t: "editAgent", id: "dm:a", name: "  Jo  ", gender: "female" } as const;
+  assert.equal(hub.editAgent(edit), undefined);
+  assert.deepEqual(office.init().people[0].look, before.look);
+  const look = randomAppearance(seededRandom("reroll"), "female");
+  assert.equal(hub.editAgent({ ...edit, look }), undefined);
+  const after = office.init().people[0];
+  assert.equal(after.name, "Jo");
+  assert.equal(after.gender, "female");
+  assert.equal(after.xp, XP.task);
+  assert.deepEqual(after.seat, before.seat);
+  assert.deepEqual(after.traits, before.traits);
+  assert.deepEqual(after.look, previewLook(look));
+  assert.equal(office.init().layout.items.find(i => i.agent === "dm:a")?.deskOwner?.name, "Jo");
+  assert.match(readFileSync(path, "utf8"), /# same desk/);
+  const reloaded = new ConfigStore(path).load().agents["dm:a"];
+  assert.deepEqual(reloaded, store.config.agents["dm:a"]);
+  assert.equal(reloaded.gender, "female");
+  assert.equal(reloaded.name, "Jo");
+  assert.deepEqual(resolveLook("dm:a", reloaded.look), after.look);
+});
+
+test("invalid edits and external file changes cannot overwrite profiles", () => {
+  const { hub, store, path } = setup();
+  hub.ingest({ source: "dm", events: [{ type: "agent.hello", agent: "a", name: "Ada" }] }, 1000);
+  store.writeNow();
+  const edit = { t: "editAgent", id: "dm:a", name: "Jo" } as const;
+  assert.ok(hub.editAgent({ ...edit, name: "  " }));
+  assert.ok(hub.editAgent({ ...edit, gender: "invalid" as never }));
+  assert.ok(hub.editAgent({ ...edit, look: { ...randomAppearance(Math.random), shirt: "constructor" } }));
+  assert.ok(hub.editAgent({ ...edit, id: "office:owner" }));
+  const external = readFileSync(path, "utf8") + "# new comment\n";
+  writeFileSync(path, external);
+  assert.ok(hub.editAgent(edit));
+  assert.equal(readFileSync(path, "utf8"), external);
+  assert.equal(store.config.agents[edit.id].name, "Ada");
+});
+
+test("temporary agent edits survive another hello without registering the agent", () => {
+  const { hub, office, store } = setup();
+  const hello = { source: "dm", events: [{ type: "agent.hello", agent: "tmp", temporary: true }] };
+  hub.ingest(hello, 1000);
+  assert.equal(hub.editAgent({ t: "editAgent", id: "dm:tmp", name: "Leo", gender: "male" }), undefined);
+  hub.ingest(hello, 1001);
+  assert.equal(office.init().people[0].name, "Leo");
+  assert.equal(office.init().people[0].temporary, true);
+  assert.equal(store.config.agents["dm:tmp"], undefined);
 });

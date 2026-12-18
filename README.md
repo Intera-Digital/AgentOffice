@@ -156,7 +156,9 @@ Upgrades are kept for good. XP is stored in `office.state.json`, so it survives 
 
 ### Client controls
 
-Drag to pan and scroll to zoom. Click an agent to see their card. Keys: `/` search, `f` fit, `n` names, `p` panel, `+`/`-` zoom, arrow keys pan, `Esc` deselect. URL options: `?tv` hides the controls (for a wall display) and `?hour=22` previews night lighting. The server is chosen when you start the client app with `--server`.
+Click an agent and choose **Edit agent** on their card or profile. Type a name or randomise it, choose Male or Female, and randomise the appearance as often as you like. Gender guides future randomisations. **Save changes** updates the office for everyone and saves the profile in `office.yaml`. Temporary agents keep edits only for their visit. **Cancel** discards the preview.
+
+Drag to pan and scroll to zoom. Keys: `/` search, `f` fit, `n` names, `p` panel, `+`/`-` zoom, arrow keys pan, `Esc` deselect. URL options: `?tv` hides the controls (for a wall display) and `?hour=22` previews night lighting. The server is chosen when you start the client app with `--server`.
 
 ![The office at night (`?hour=22`), with lamps and screens glowing](docs/screenshots/night.png)
 
@@ -286,7 +288,7 @@ What each app does when something goes wrong:
 - **A password or token is wrong.** The server refuses it. The client asks for the password again, and connectors say their token was refused.
 - **Versions don't match.** Every message carries a protocol version. A mismatched connector is refused with a clear error, and the client shows a notice instead of a broken office. `GET /api/v1/info` reports the server's version.
 
-**Security.** The password and connector tokens travel as `Authorization: Bearer` headers, and `office.yaml` holds them in plain text, so keep that file private. Across untrusted networks, use TLS: either point `server.tls` at a certificate and key, or put the server behind a reverse proxy that terminates HTTPS. Clients then use `--server https://office.example.com`, and the relay switches to `wss`. For a self-signed certificate, start the client and connectors with `NODE_EXTRA_CA_CERTS=cert.pem`. The client serves its UI on `127.0.0.1` only. If you use `--host 0.0.0.0`, then once you have logged in, anyone who can reach that port can watch the office.
+**Security.** The password and connector tokens travel as `Authorization: Bearer` headers, and `office.yaml` holds them in plain text, so keep that file private. Across untrusted networks, use TLS: either point `server.tls` at a certificate and key, or put the server behind a reverse proxy that terminates HTTPS. Clients then use `--server https://office.example.com`, and the relay switches to `wss`. For a self-signed certificate, start the client and connectors with `NODE_EXTRA_CA_CERTS=cert.pem`. The client serves its UI on `127.0.0.1` only. If you use `--host 0.0.0.0`, then once you have logged in, anyone who can reach that port can watch the office, edit profiles and delete sections.
 
 ### office.yaml
 
@@ -330,6 +332,7 @@ How agents get into the file and stay consistent:
 - **The YAML wins.** A connector's `name`, `role` and `team` only fill in a new entry. If you edit them in the file, the connector can't change them back.
 - **Partial looks are fine.** Any look field you leave out is filled from the generator. Colours accept palette names or `"#rrggbb"`.
 - **Teams share a pod of desks.** `team` defaults to the source. Same-named teams from different sources share a pod. Pods hold 12 desks and split as they grow.
+- Click a team name on the rug or an open part of the rug to see each agent’s level, including offline agents. **Delete section** clears that rug and its desks for everyone. Agent definitions and XP stay saved. Agents return as soon as their connector reports them online again, which can be immediate. The built-in site monitoring agent returns on the next monitor heartbeat or immediately if a repair is in progress.
 - `hidden: true` keeps an agent out of the office without forgetting its look.
 - `lead: true` puts the agent at the head of its pod, and blocked teammates walk over to it. `reportsTo` picks someone specific instead.
 
@@ -548,7 +551,7 @@ apps/                       deployable apps (each has src/main.ts)
     main.ts                 CLI entry: wires everything up
     hub.ts                  connector input, auto-registration, presence, config reloads
     config/                 office.yaml schema, generator, store (comment-preserving writes, hot reload)
-    appearance/             palettes and personality traits
+    appearance/             personas and personality traits
     sim/                    layout (pods and meeting rooms, scales with agents), pathfinding, office simulation
     net/http.ts             REST + WebSocket, password and token checks, optional TLS
     state.ts                office.state.json
@@ -564,7 +567,7 @@ apps/                       deployable apps (each has src/main.ts)
   connector-claude-code/src/  Claude Code connector: hook receiver, sessions (hooks → office events), installer
   connector-github/src/       GitHub Actions connector: API client, mapper (runners and jobs → office events), CLI
 packages/                   libraries shared by the apps
-  protocol/                 wire types, protocol and app versions
+  protocol/                 wire types, shared appearance palettes and app versions
   connector-sdk/            batching HTTP client for writing connectors
 scripts/
   package.mjs               builds dist/js/*.cjs and dist/bin/* executables

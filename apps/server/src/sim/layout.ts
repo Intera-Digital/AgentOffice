@@ -239,7 +239,7 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
   const sized: SizedPod[] = pods.map((p) => {
     const n = Math.max(1, p.slots.length);
     const cols = columnsFor(n);
-    return { ...p, cols, w: cols * DESK_PITCH_X + 0.2, h: Math.ceil(n / cols) * DESK_PITCH_Y + 0.6, x: 0, y: 0 };
+    return { ...p, cols, w: cols * DESK_PITCH_X + 0.2, h: Math.ceil(n / cols) * DESK_PITCH_Y + 1.3, x: 0, y: 0 };
   });
   const { W, D, right, front } = pack(sized, roomCount, options);
   const items: LayoutItem[] = [];
@@ -491,7 +491,7 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
   if (reception) mv((reception as Reception).seat), (reception as Reception).front.forEach(mv);
   for (const a of areas) (a.x += O), (a.y += OY);
   for (const w of walls) (w[0] += O), (w[2] += O), (w[1] += OY), (w[3] += OY);
-  const pod = sized.map(({ key, name, x, y, w, h }): PodView => ({ key, name, x: x + O, y: y + OY, w, h }));
+  const pod = sized.map(({ key, name, slots, x, y, w, h }): PodView => ({ key, name, members: slots.filter((id): id is string => !!id), x: x + O, y: y + OY, w, h }));
 
   return {
     W: Math.ceil(O + W + (right ? ROOM_W : 0)), D: OY + D + (front ? ROOM_W : 0), items, solid, desks, spots, lift: [lift + O, 0.6 + OY], door,

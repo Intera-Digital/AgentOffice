@@ -68,6 +68,7 @@ export function createHttpServer({ hub, office, log, now, tls }: HttpOptions): H
           const at = time == null ? now() : Date.parse(utc ? time.replace(" ", "T") + "Z" : time) / 1000;
           if (!Number.isFinite(at)) return json(res, 400, { error: "Invalid heartbeat time" });
           const name = String(data.monitor?.name ?? data.name ?? id).slice(0, 100);
+          if (!office.has("@ops")) hub.staffOps();
           const ok = office.heartbeat(String(id), name, status === 1 || status === "up", at);
           return json(res, ok ? 200 : 409, ok ? { ok } : { error: "All server racks occupied" });
         }
@@ -144,6 +145,9 @@ export function createHttpServer({ hub, office, log, now, tls }: HttpOptions): H
   const guard = new Guard(() => hub.config.clients.password, log);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   server.on("upgrade", (req, socket, head) => {
+    // A third-party page must not be able to send commands through a logged-in socket.
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return socket.destroy();
     if (new URL(req.url ?? "/", "http://office").pathname !== "/ws") return socket.destroy();
     const verdict = guard.check(req, bearer(req));
     if (verdict !== "ok") {
@@ -157,6 +161,17 @@ export function createHttpServer({ hub, office, log, now, tls }: HttpOptions): H
   const alive = new WeakSet<WebSocket>();
   wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
     alive.add(ws);
+    ws.on("message", (data, binary) => {
+      if (binary || ws.readyState !== ws.OPEN) return;
+      let msg;
+      try { msg = JSON.parse(String(data)); } catch { return; }
+      if (msg?.t === "deletePod" && typeof msg.key === "string" && Array.isArray(msg.members)) {
+        hub.deletePod(msg.key, msg.members);
+      } else if (msg?.t === "editAgent" && typeof msg.id === "string") {
+        const error = hub.editAgent(msg);
+        ws.send(JSON.stringify({ t: "agentEditResult", id: msg.id, error }));
+      }
+    });
     ws.on("pong", () => alive.add(ws));
     ws.on("error", () => ws.terminate());
     const who = req.headers["user-agent"]?.match(/agent-office-client\/\S+/)?.[0] ?? "a client";
