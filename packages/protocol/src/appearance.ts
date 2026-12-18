@@ -3,7 +3,7 @@
  * [main, shade] pair. Any "#rrggbb" value is accepted too; its shade is
  * derived automatically.
  */
-import type { HairStyle } from "@agent-office/protocol";
+import type { Gender, HairStyle, Look } from "./index.ts";
 
 type Pair = readonly [string, string];
 
@@ -68,6 +68,50 @@ export function shade(hex: string, amount = 0.22): string {
 /** Resolve a palette name or hex into a [main, shade] pair, or null if unknown. */
 export function resolvePair(table: Readonly<Record<string, Pair>>, value: unknown): Pair | null {
   if (isHex(value)) return [value, shade(value)];
-  if (typeof value === "string" && table[value.toLowerCase()]) return table[value.toLowerCase()];
+  if (typeof value === "string" && Object.hasOwn(table, value.toLowerCase())) return table[value.toLowerCase()];
   return null;
+}
+
+/** The editor sends palette choices, never arbitrary sprite data. */
+export interface Appearance {
+  skin: number;
+  hair: string;
+  hairStyle: HairStyle;
+  shirt: string;
+  pants: string;
+  hat: string;
+  glasses: boolean;
+  beard: boolean;
+}
+
+export function randomAppearance(rand: () => number, gender?: Gender): Appearance {
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(rand() * list.length)];
+  const hairStyle = pick(gender === "female" ? ["bun", "bob", "long", "fluff", "beanie", "cap"] as const : gender === "male" ? ["short", "fluff", "beanie", "cap", "mohawk", "bald"] as const : HAIR_STYLES);
+  return {
+    skin: 1 + Math.floor(rand() * SKIN.length),
+    hair: pick(Object.keys(HAIR)),
+    hairStyle,
+    shirt: pick(Object.keys(CLOTHES)),
+    pants: pick(Object.keys(PANTS)),
+    hat: pick(Object.keys(CLOTHES)),
+    glasses: rand() < 0.28,
+    beard: gender !== "female" && rand() < 0.22 && !["bun", "bob", "long"].includes(hairStyle),
+  };
+}
+
+export function validAppearance(a: Appearance): boolean {
+  return !!a && Number.isInteger(a.skin) && a.skin >= 1 && a.skin <= SKIN.length &&
+    HAIR_STYLES.includes(a.hairStyle) && typeof a.glasses === "boolean" && typeof a.beard === "boolean" &&
+    typeof a.hair === "string" && Object.hasOwn(HAIR, a.hair) &&
+    typeof a.shirt === "string" && Object.hasOwn(CLOTHES, a.shirt) &&
+    typeof a.pants === "string" && Object.hasOwn(PANTS, a.pants) &&
+    typeof a.hat === "string" && Object.hasOwn(CLOTHES, a.hat) && Object.keys(a).length === 8;
+}
+
+export function previewLook(a: Appearance): Look {
+  const [skin, skin2] = SKIN[a.skin - 1];
+  const [hair, hair2] = HAIR[a.hair];
+  const [shirt, shirt2] = CLOTHES[a.shirt];
+  return { skin, skin2, hair, hair2, shirt, shirt2, pants: PANTS[a.pants], hat: CLOTHES[a.hat][0],
+    style: a.hairStyle, glasses: a.glasses, beard: a.beard };
 }

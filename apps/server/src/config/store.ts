@@ -65,6 +65,7 @@ personas: {}
 #
 #   dummy:ada:
 #     name: Ada
+#     gender: female         # male or female, used for random names and looks
 #     source: dummy
 #     role: Backend engineer
 #     team: Platform          # shared pod of desks; defaults to the source
@@ -98,6 +99,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
   config!: OfficeConfig;
   private doc!: Document;
   private lastWritten = "";
+  private invalidFile = false;
   private writeTimer: NodeJS.Timeout | null = null;
   private watcher: FSWatcher | null = null;
   private reloadTimer: NodeJS.Timeout | null = null;
@@ -172,6 +174,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
     if (doc.errors.length) throw new ConfigError(`${this.path}: ${doc.errors[0].message}`);
     const warnings: string[] = [];
     const config = normaliseConfig(doc.toJS(), (w) => warnings.push(w));
+    this.invalidFile = false;
     this.doc = doc;
     this.config = config;
     this.lastWritten = text;
@@ -201,6 +204,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
       this.apply(text);
       this.emit("change", this.config);
     } catch (err) {
+      this.invalidFile = true;
       this.lastWritten = text; // don't retry the same broken text
       this.emit("error", err instanceof Error ? err : new Error(String(err)));
     }
@@ -225,6 +229,27 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
       agents.set(key, node);
     }
     this.scheduleWrite();
+  }
+
+  /** Commit just the edited fields, preserving comments and pending registrations. */
+  editAgent(key: string, fields: Pick<AgentConfig, "name" | "gender" | "look">, base: AgentConfig): void {
+    if (this.invalidFile || readFileSync(this.path, "utf8") !== this.lastWritten) {
+      throw new ConfigError("office.yaml has changed. Check the file and try again.");
+    }
+    const doc = this.doc.clone();
+    if (!doc.hasIn(["agents", key])) doc.setIn(["agents", key], doc.createNode(base));
+    for (const [field, value] of Object.entries(fields)) {
+      const node = doc.createNode(value);
+      if (isMap(node)) node.flow = true;
+      doc.setIn(["agents", key, field], node);
+    }
+    const text = doc.toString({ lineWidth: 0 });
+    const tmp = this.path + ".tmp";
+    writeFileSync(tmp, text);
+    renameSync(tmp, this.path);
+    this.doc = doc;
+    this.lastWritten = text;
+    this.config.agents[key] = { ...base, ...fields };
   }
 
   private scheduleWrite(): void {

@@ -1,5 +1,7 @@
 /** The header counts, people list, news feed and agent card. Plain DOM. */
-import { conversationPercent, nextPerk, xpForLevel, type PersonStatus } from "@agent-office/protocol";
+import { conversationPercent, nextPerk, xpForLevel, type AgentEditResult, type PersonStatus } from "@agent-office/protocol";
+import { agentEditor } from "./editor.ts";
+import type { Connection } from "./connection.ts";
 import { personSprite } from "./gfx/characters.ts";
 import { canvas, ctx2d } from "./gfx/iso.ts";
 import type { Renderer } from "./renderer.ts";
@@ -50,7 +52,11 @@ export class Panel {
   private readonly world: World;
   private readonly renderer: Renderer;
 
-  constructor(world: World, renderer: Renderer) {
+  private editor?: ReturnType<typeof agentEditor>;
+  private readonly send: Connection["send"];
+
+  constructor(world: World, renderer: Renderer, send: Connection["send"]) {
+    this.send = send;
     this.world = world;
     this.renderer = renderer;
     $("#find").addEventListener("input", (e) => {
@@ -209,10 +215,66 @@ export class Panel {
     return r.button;
   }
 
+  editResult(result: AgentEditResult): void {
+    if (this.editor?.id === result.id && this.editor.saving) this.editor.finish(result.error);
+  }
+
+  private editButton(p: Person): HTMLButtonElement {
+    const button = el("button", "edit-agent", "Edit agent");
+    button.onclick = () => {
+      const card = $("#card");
+      this.editor = agentEditor(p, this.send, () => {
+        this.editor = undefined;
+        this.cardKey = "";
+        this.renderCard();
+      });
+      card.replaceChildren(this.editor.form);
+      card.scrollTop = 0;
+      this.editor.form.querySelector("input")?.focus({ preventScroll: true });
+    };
+    return button;
+  }
+
   private renderCard(): void {
     const w = this.world;
     const card = $("#card");
+    if (this.editor) {
+      if (this.renderer.selected === this.editor.id && w.people.has(this.editor.id)) return;
+      this.editor = undefined;
+    }
     if (this.renderer.selected !== this.detailsId || !w.people.has(this.detailsId ?? "")) this.detailsId = undefined;
+    const pod = w.layout?.pods.find(p => p.key === this.renderer.selectedPod);
+    if (pod?.members) {
+      const members = pod.members.map(id => {
+        const person = w.people.get(id);
+        const owner = person ?? w.layout?.items.find(item => item.agent === id)?.deskOwner;
+        return { name: owner?.name ?? id, level: owner?.level ?? 1, here: !!person && person.st !== "leaving" };
+      });
+      const key = JSON.stringify(["pod", pod, members, this.online]);
+      card.hidden = false;
+      if (this.cardKey === key) return;
+      this.cardKey = key;
+      const close = el("button", "x", "×");
+      close.setAttribute("aria-label", "Close");
+      close.onclick = () => this.renderer.select(null);
+      const list = el("dl", "roster");
+      for (const member of members) {
+        list.append(el("dt", "", member.name + (member.here ? "" : " · Offline")), el("dd", "", `Level ${member.level}`));
+      }
+      const count = members.length;
+      card.replaceChildren(close, el("h2", "", pod.name),
+        el("p", "role", `${count} agent${count === 1 ? "" : "s"} · ${members.filter(m => m.here).length} online`), list);
+      card.scrollTop = 0;
+      const remove = el("button", "delete-pod", "Delete section");
+      remove.disabled = !this.online;
+      remove.onclick = () => {
+        if (!confirm(`Delete “${pod.name}” from the office for everyone? Agent definitions and XP are kept. Agents return when their connector next reports them online.`)) return;
+        if (this.send({ t: "deletePod", key: pod.key, members: pod.members })) this.renderer.select(null);
+        else remove.disabled = true;
+      };
+      card.append(remove);
+      return;
+    }
     const slot = this.renderer.selectedRack;
     if (slot !== null && w.layout?.items.some(item => item.rack === slot)) {
       const site = w.monitors.find(m => m.slot === slot);
@@ -263,7 +325,7 @@ export class Panel {
     if (this.detailsId === p.id) {
       const peers = [...w.people.values()].filter(q => !q.kind && q.id !== p.id)
         .sort((a, b) => a.name.localeCompare(b.name));
-      const key = JSON.stringify(["relationships", p.id, p.name, p.traits, p.relationships, peers.map(q => [q.id, q.name, q.look, q.traits])]);
+      const key = JSON.stringify(["relationships", p.id, p.name, p.gender, p.look, p.traits, p.relationships, peers.map(q => [q.id, q.name, q.look, q.traits])]);
       if (key === this.cardKey) return;
       this.cardKey = key;
       const back = el("button", "", "← Back");
@@ -281,12 +343,12 @@ export class Panel {
         item.append(portrait(q), name, value);
         list.append(item);
       }
-      card.replaceChildren(back, close, el("h2", "details-name", p.name),
+      card.replaceChildren(back, this.editButton(p), close, el("h2", "details-name", p.name),
         el("h3", "", "Personality"), personalityTags(p.traits), el("h3", "", "Relationships"),
         el("p", "role", "−10 to +10 · Successful chats earn +1, failed chats cost 1."), peers.length ? list : el("p", "", "No other agents in the office."));
       return;
     }
-    const key = JSON.stringify([p.id, p.name, p.look, p.act, p.tool, p.st, p.ask, p.task, p.error, p.xp, p.spent, p.tie, p.ok, p.bad, p.done, p.traits]);
+    const key = JSON.stringify([p.id, p.name, p.gender, p.look, p.act, p.tool, p.st, p.ask, p.task, p.error, p.xp, p.spent, p.tie, p.ok, p.bad, p.done, p.traits]);
     if (key === this.cardKey) return;
     this.cardKey = key;
 
@@ -311,6 +373,7 @@ export class Panel {
       card.replaceChildren(close2, el("h2", "", p.name), el("p", "role", p.role || "Visitor"), dl2);
       return;
     }
+    if (p.gender) row("Gender", p.gender === "male" ? "Male" : "Female");
     row("Now", p.act);
     if (p.st === "blocked") row("Stuck on", p.task?.title);
     row("Using", p.tool);
@@ -351,7 +414,7 @@ export class Panel {
     details.setAttribute("aria-label", details.title);
     details.append(portrait(p));
     details.onclick = () => { this.detailsId = p.id; this.renderCard(); card.scrollTop = 0; };
-    const parts: Node[] = [close, details, el("h2", "agent-name", p.name), el("p", "role", `${p.role || "Agent"}, level ${p.level}`)];
+    const parts: Node[] = [close, details, el("h2", "agent-name", p.name), el("p", "role", `${p.role || "Agent"}, level ${p.level}`), this.editButton(p)];
     if (p.ask) {
       const ask = el("div", "ask");
       ask.append(el("b", "", p.ask.title));
