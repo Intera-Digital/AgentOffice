@@ -25,7 +25,7 @@ import type {
   TaskRef,
   Totals,
 } from "@agent-office/protocol";
-import { levelFor, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
+import { conversationPercent, levelFor, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
 import type { Activity } from "../appearance/personality.ts";
 import type { Persona } from "../appearance/personas.ts";
 import { buildLayout, layoutView, OWNER_ID, POD_SIZE, roomsFor, type Desk, type Layout, type Place, type PodInput, type Room } from "./layout.ts";
@@ -269,6 +269,7 @@ export class Office {
 
   // Pending patch.
   private dirty = new Set<Person | Cat>();
+  private conversations: NonNullable<PatchMessage["conversations"]> = [];
   private gone: string[] = [];
   private news: FeedItem[] = [];
   private layoutChanged = false;
@@ -1405,8 +1406,9 @@ export class Office {
         if (!other) step.conversation.first = p.id;
         else if (other.conversation === p.conversation && other.until > this.now &&
                  other.st === "idle" && p.st === "idle") {
-          const score = Math.max(-10, Math.min(10,
-            (p.relationships?.[other.id] ?? 0) + (this.random() < 0.7 ? 1 : -1)));
+          const delta = this.random() < conversationPercent(p.traits, other.traits) / 100 ? 1 : -1;
+          this.conversations.push({ participants: [p.id, other.id], delta });
+          const score = Math.max(-10, Math.min(10, (p.relationships?.[other.id] ?? 0) + delta));
           p.relationships = { ...p.relationships, [other.id]: score };
           other.relationships = { ...other.relationships, [p.id]: score };
           other.until = p.until;
@@ -1558,6 +1560,10 @@ export class Office {
       }
       if (people.length) patch.people = people;
       if (cats.length) patch.cats = cats;
+    }
+    if (this.conversations.length) {
+      patch.conversations = this.conversations;
+      this.conversations = [];
     }
     if (this.gone.length) patch.gone = this.gone;
     if (this.news.length) {

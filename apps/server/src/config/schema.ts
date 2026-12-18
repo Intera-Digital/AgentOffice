@@ -4,7 +4,7 @@
  */
 import type { HairStyle, Look, Season } from "@agent-office/protocol";
 import { CLOTHES, HAIR, HAIR_STYLES, PANTS, SKIN, isHex, resolvePair, shade } from "../appearance/palette.ts";
-import { ACTIVITIES, TRAITS, type Activity } from "../appearance/personality.ts";
+import { ACTIVITIES, PERSONALITY_TAGS, TRAITS, type Activity } from "../appearance/personality.ts";
 import { EMOTES, mergePersonas, personaForRole, type Emote, type PersonaConfig } from "../appearance/personas.ts";
 import { seededRandom } from "../util/random.ts";
 
@@ -303,6 +303,20 @@ function normaliseLook(l: Record<string, unknown>, at: string, warn: (msg: strin
 
 // ─── Generation ──────────────────────────────────────────────────────────────
 
+/** Use the same draw for migrated agents and new registrations. */
+export function generateTraits(key: string, keep: string[] = []): string[] {
+  const rand = seededRandom(`traits:${key}`);
+  const count = rand() < 0.5 ? 2 : 3;
+  const traits = [...new Set(keep)];
+  while (traits.length < count) {
+    const available = Object.keys(PERSONALITY_TAGS).filter(tag =>
+      !traits.includes(tag) && !(tag === "Quiet" && traits.includes("Loud")) &&
+      !(tag === "Loud" && traits.includes("Quiet")));
+    traits.push(available[Math.floor(rand() * available.length)]);
+  }
+  return traits;
+}
+
 /**
  * A complete, deterministic look and personality for a key. Written into the
  * YAML when an agent first appears, so it stays the same even if this
@@ -322,10 +336,6 @@ export function generateAgent(key: string, details: { name?: string; role?: stri
     glasses: rand() < 0.28,
     beard: rand() < 0.22 && !["bun", "bob", "long"].includes(hairStyle),
   };
-  const names = Object.keys(TRAITS);
-  const first = pick(names);
-  let second = pick(names);
-  while (second === first) second = pick(names);
   const sep = key.indexOf(":");
   const agent: AgentConfig = {
     name: details.name || (sep > 0 ? key.slice(sep + 1) : key),
@@ -335,7 +345,7 @@ export function generateAgent(key: string, details: { name?: string; role?: stri
   if (details.team) agent.team = details.team;
   const personas = mergePersonas(details.personas);
   agent.persona = details.persona && personas.has(details.persona) ? details.persona : personaForRole(details.role, personas);
-  agent.traits = [first, second];
+  agent.traits = generateTraits(key);
   agent.look = look;
   agent.firstSeen = new Date().toISOString();
   return agent;

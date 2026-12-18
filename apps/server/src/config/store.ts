@@ -5,8 +5,9 @@
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { Document, isMap, parseDocument } from "yaml";
-import { ConfigError, generateManager, generateOwner, normaliseConfig, type AgentConfig, type OfficeConfig } from "./schema.ts";
+import { Document, isMap, isSeq, parseDocument } from "yaml";
+import { LEGACY_TRAITS } from "../appearance/personality.ts";
+import { ConfigError, generateTraits, generateManager, generateOwner, normaliseConfig, type AgentConfig, type OfficeConfig } from "./schema.ts";
 
 const STARTER = `# Agent Office configuration.
 #
@@ -70,7 +71,7 @@ personas: {}
 #     lead: true              # sits at the head of the pod, gets asked for help
 #     persona: coder          # see personas above
 #     reportsTo: dummy:mara   # who this agent asks when blocked
-#     traits: [Coffee addict, Daydreamer]
+#     traits: [Quiet, Curious]
 #     likes: { coffee: 5, nap: 0 }
 #     lines: ["Ship it."]     # replaces trait lines in speech bubbles
 #     hidden: false
@@ -119,6 +120,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
     }
     const text = readFileSync(this.path, "utf8");
     this.apply(text);
+    this.migratePersonalities();
     if (this.config.office.manager === undefined) {
       const manager = generateManager();
       this.config.office.manager = manager;
@@ -139,6 +141,30 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
       this.writeNow();
     }
     return this.config;
+  }
+
+  /** Run only at startup. Replaced tags are never drawn again. */
+  private migratePersonalities(): void {
+    let changed = 0;
+    for (const [key, agent] of Object.entries(this.config.agents)) {
+      const entry = this.doc.getIn(["agents", key]);
+      if (!isMap(entry)) continue;
+      const oldString = typeof entry.get("personality") === "string";
+      const tags = agent.traits ?? [];
+      const keep = tags.filter(tag => !Object.hasOwn(LEGACY_TRAITS, tag));
+      if (typeof entry.get("traits") === "string" || keep.length !== tags.length || (oldString && !tags.length)) {
+        agent.traits = generateTraits(key, keep);
+        const node = this.doc.createNode(agent.traits);
+        if (isSeq(node)) node.flow = true;
+        entry.set("traits", node);
+      } else if (!oldString) continue;
+      if (oldString) entry.delete("personality");
+      changed++;
+    }
+    if (changed) {
+      this.writeNow();
+      this.emit("warning", `Migrated personalities for ${changed} agents in ${this.path}`);
+    }
   }
 
   private apply(text: string): void {

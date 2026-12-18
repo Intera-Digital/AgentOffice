@@ -8,6 +8,8 @@
  * resulting office to clients.
  */
 
+export { conversationPercent } from "./personality.ts";
+
 /**
  * Bumped on breaking wire changes. Apps refuse to talk across a mismatch
  * instead of misbehaving, since server, client and connectors are deployed
@@ -437,6 +439,8 @@ export interface InitMessage {
 }
 
 export interface PatchMessage {
+  /** One-shot results, including chats at the relationship score limits. */
+  conversations?: Array<{ participants: [string, string]; delta: 1 | -1 }>;
   monitors?: MonitorView[];
   t: "patch";
   now: number;

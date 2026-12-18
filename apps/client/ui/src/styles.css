@@ -90,6 +90,9 @@ dd{margin:0;overflow-wrap:anywhere}
 #card .agent-name{padding-right:84px;min-height:34px}
 #card .details-name{margin:12px 0}
 .profile canvas,.relationships canvas{width:30px;height:30px;image-rendering:pixelated}
+.personality{display:flex;flex-wrap:wrap;gap:4px;margin:3px 0 8px}
+.personality span{padding:2px 6px;background:var(--paper2);border:1px solid var(--soft);border-radius:4px;font-size:.9em;overflow-wrap:anywhere}
+.relationships small{display:block;color:var(--soft)}
 .relationships{margin-top:10px}
 .relationships li{display:grid;grid-template-columns:30px 1fr auto;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--paper2);overflow-wrap:anywhere}
 .relationships b{font-variant-numeric:tabular-nums;color:var(--soft)}

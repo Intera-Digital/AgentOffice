@@ -1,5 +1,5 @@
 /** The header counts, people list, news feed and agent card. Plain DOM. */
-import { nextPerk, xpForLevel, type PersonStatus } from "@agent-office/protocol";
+import { conversationPercent, nextPerk, xpForLevel, type PersonStatus } from "@agent-office/protocol";
 import { personSprite } from "./gfx/characters.ts";
 import { canvas, ctx2d } from "./gfx/iso.ts";
 import type { Renderer } from "./renderer.ts";
@@ -24,6 +24,12 @@ const GROUPS: Array<[string, PersonStatus[]]> = [
 ];
 
 const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format((cents || 0) / 100);
+
+function personalityTags(traits: string[]) {
+  const tags = el("div", "personality");
+  for (const trait of traits) tags.append(el("span", "", trait));
+  return tags;
+}
 
 function portrait(p: Person) {
   const avatar = canvas(18, 18);
@@ -257,7 +263,7 @@ export class Panel {
     if (this.detailsId === p.id) {
       const peers = [...w.people.values()].filter(q => !q.kind && q.id !== p.id)
         .sort((a, b) => a.name.localeCompare(b.name));
-      const key = JSON.stringify(["relationships", p.id, p.name, p.relationships, peers.map(q => [q.id, q.name, q.look])]);
+      const key = JSON.stringify(["relationships", p.id, p.name, p.traits, p.relationships, peers.map(q => [q.id, q.name, q.look, q.traits])]);
       if (key === this.cardKey) return;
       this.cardKey = key;
       const back = el("button", "", "← Back");
@@ -270,11 +276,14 @@ export class Panel {
         const score = p.relationships?.[q.id] ?? 0;
         const item = el("li");
         const value = el("b", score > 0 ? "positive" : score < 0 ? "negative" : "", score > 0 ? "+" + score : String(score));
-        item.append(portrait(q), el("span", "", q.name), value);
+        const name = el("span", "", q.name);
+        name.append(el("small", "", conversationPercent(p.traits, q.traits) + "% chat success"));
+        item.append(portrait(q), name, value);
         list.append(item);
       }
-      card.replaceChildren(back, close, el("h2", "details-name", p.name), el("h3", "", "Relationships"),
-        el("p", "role", "−10 to +10 · 0 is neutral"), peers.length ? list : el("p", "", "No other agents in the office."));
+      card.replaceChildren(back, close, el("h2", "details-name", p.name),
+        el("h3", "", "Personality"), personalityTags(p.traits), el("h3", "", "Relationships"),
+        el("p", "role", "−10 to +10 · Successful chats earn +1, failed chats cost 1."), peers.length ? list : el("p", "", "No other agents in the office."));
       return;
     }
     const key = JSON.stringify([p.id, p.name, p.look, p.act, p.tool, p.st, p.ask, p.task, p.error, p.xp, p.spent, p.tie, p.ok, p.bad, p.done, p.traits]);
@@ -307,7 +316,7 @@ export class Panel {
     row("Using", p.tool);
     row("Error", p.error);
     row("Persona", p.persona);
-    row("Personality", p.traits.join(". "));
+    if (p.traits.length) row("Personality", personalityTags(p.traits));
     row("Team", p.team);
     row("From", p.source);
     row("Works with", p.tie && w.people.has(p.tie.id) ? `${w.people.get(p.tie.id)!.name} most` : "");

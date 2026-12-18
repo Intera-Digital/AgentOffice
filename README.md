@@ -319,14 +319,14 @@ agents:
     role: Backend engineer
     team: Platform
     lead: true
-    traits: [Coffee addict, Daydreamer]
+    traits: [Quiet, Curious]
     look: { skin: 3, hair: auburn, hairStyle: bun, shirt: teal, pants: navy, hat: red, glasses: true, beard: false }
 ```
 
 How agents get into the file and stay consistent:
 
 - Agents are keyed by `source:agentId`, so two machines can both have an agent called `main` without clashing.
-- **Auto-registration.** The first time a connector mentions an unknown agent, the server writes an entry with a generated look and two personality traits. The look is generated deterministically from the key, and once written the YAML is the source of truth, so the agent looks the same on every visit and after every restart, even if the generator changes later.
+- **Auto-registration.** The first time a connector mentions an unknown agent, the server writes an entry with a generated look and two or three randomly selected personality tags. The look is generated deterministically from the key, and once written the YAML is the source of truth, so the agent looks the same on every visit and after every restart, even if the generator changes later.
 - **The YAML wins.** A connector's `name`, `role` and `team` only fill in a new entry. If you edit them in the file, the connector can't change them back.
 - **Partial looks are fine.** Any look field you leave out is filled from the generator. Colours accept palette names or `"#rrggbb"`.
 - **Teams share a pod of desks.** `team` defaults to the source. Same-named teams from different sources share a pod. Pods hold 12 desks and split as they grow.
@@ -335,7 +335,11 @@ How agents get into the file and stay consistent:
 
 Runtime history (XP, levels, desk positions, the news feed) lives in `office.state.json` next to the YAML, so the YAML stays about *who* the agents are.
 
-Traits: Coffee addict, Tea never coffee, Professional napper, Will talk to anyone, Cat person, Bookworm, Daydreamer, Makes lists of lists, Perfectionist, Hates meetings, Suspicious of everything, Always early, Easily distracted, Quietly competitive. Traits set where an agent wanders when idle. Fine-tune it with `likes: { coffee: 5, nap: 0, … }` (desk, coffee, window, chat, read, board, cat, nap). `lines:` replaces everything the agent says in speech bubbles (persona lines included).
+On startup the server replaces old personality strings and legacy traits such as `Coffee addict` with new tags in `office.yaml`. It keeps current tags and leaves the agent’s work persona alone. The saved tags persist across restarts.
+
+New tags are Lazy, Loud, Quiet, Friendly, Patient, Curious, Playful, Focused, Dreamy and Grumpy. The profile shows each agent’s tags and their chance of a successful chat with each colleague. Desk and water cooler chats start at 70%. Both agents’ tags adjust the odds, with a bonus of 6 percentage points per shared built-in tag and a penalty of 15 points for a Loud and Quiet pairing. Odds stay between 10% and 95%. Success adds one relationship point and failure subtracts one, with a shared score from −10 to +10.
+
+Traits also set where an agent wanders when idle. Fine-tune it with `likes: { coffee: 5, nap: 0, … }` (desk, coffee, window, chat, read, board, cat, nap). `lines:` replaces everything the agent says in speech bubbles (persona lines included).
 
 ### Claude Code
 

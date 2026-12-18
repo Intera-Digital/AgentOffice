@@ -12,8 +12,9 @@ import { Office, type OfficeSettings } from "../src/sim/office.ts";
 import { seasonFor } from "../src/sim/season.ts";
 import { mergePersonas, personaForRole } from "../src/appearance/personas.ts";
 import { parse as parseYaml } from "yaml";
+import { PERSONALITY_TAGS, TRAITS } from "../src/appearance/personality.ts";
 import { seededRandom } from "../src/util/random.ts";
-import { hasPerk, levelFor, nextPerk, PERKS, XP, xpForLevel, type Point } from "@agent-office/protocol";
+import { conversationPercent, hasPerk, levelFor, nextPerk, PERKS, XP, xpForLevel, type Point } from "@agent-office/protocol";
 
 const quiet = { info() {}, warn() {}, error() {} };
 
@@ -92,6 +93,58 @@ test("generated looks are deterministic per agent key", () => {
   assert.deepEqual(a.look, b.look);
   assert.deepEqual(a.traits, b.traits);
   assert.notDeepEqual(a.look, c.look);
+});
+
+test("generated personalities have two or three distinct, compatible tags", () => {
+  const sizes = new Set<number>();
+  const seen = new Set<string>();
+  for (let i = 0; i < 300; i++) {
+    const tags = generateAgent(`dummy:${i}`, { source: "dummy" }).traits!;
+    sizes.add(tags.length);
+    assert.equal(new Set(tags).size, tags.length);
+    assert.ok(!(tags.includes("Quiet") && tags.includes("Loud")));
+    assert.ok(!(tags.includes("Coffee addict") && tags.includes("Tea, never coffee")));
+    for (const tag of tags) seen.add(tag);
+  }
+  assert.deepEqual(sizes, new Set([2, 3]));
+  assert.deepEqual(seen, new Set(Object.keys(PERSONALITY_TAGS)));
+});
+
+test("startup replaces legacy personalities once and preserves current tags and unrelated settings", () => {
+  const { path, store } = setup(`agents:
+  cc:a: { personality: "Likes tea", persona: coder, name: Ada } # keep this
+  cc:b: { traits: "Coffee addict" }
+  cc:c: { traits: [Professional napper, Bookworm], hidden: true }
+  cc:d: { traits: [Quiet, Friendly] }
+  cc:e: { traits: [Quiet, Daydreamer] }
+`);
+  const text = readFileSync(path, "utf8");
+  const saved = parseYaml(text).agents;
+  assert.match(text, /# keep this/);
+  assert.equal(saved["cc:a"].personality, undefined);
+  assert.equal(saved["cc:a"].persona, "coder");
+  assert.equal(saved["cc:a"].name, "Ada");
+  assert.equal(saved["cc:c"].hidden, true);
+  assert.deepEqual(saved["cc:d"].traits, ["Quiet", "Friendly"]);
+  assert.ok(saved["cc:e"].traits.includes("Quiet"));
+  for (const [key, agent] of Object.entries(store.config.agents)) {
+    assert.deepEqual(saved[key].traits, agent.traits);
+    assert.ok([2, 3].includes(agent.traits!.length));
+    assert.ok(agent.traits!.every(tag => Object.hasOwn(PERSONALITY_TAGS, tag)));
+  }
+  new ConfigStore(path).load();
+  assert.equal(readFileSync(path, "utf8"), text);
+});
+
+test("conversation odds reflect both personalities regardless of arrival order", () => {
+  assert.equal(conversationPercent(["Custom"], ["Custom"]), 70);
+  for (const tag of Object.keys(TRAITS)) {
+    assert.notEqual(conversationPercent([tag], []), 70, tag);
+  }
+  assert.equal(conversationPercent(["Quiet"], ["Loud"]), 50);
+  assert.equal(conversationPercent(["Loud"], ["Quiet"]), 50);
+  assert.equal(conversationPercent(["Lazy"], ["Lazy"]), 66);
+  assert.equal(conversationPercent(["Friendly", "Patient"], ["Patient", "Friendly"]), 95);
 });
 
 test("palette names and hex colours resolve; partial looks are filled in", () => {
@@ -648,6 +701,8 @@ for (const activity of ["cooler", "chat"]) {
   cc:b: { name: Bo, likes: ${likes("desk")} }
 `, { manager: null });
     hub.ingest({ source: "cc", events: [{ type: "agent.hello", agent: "a" }, { type: "agent.hello", agent: "b" }] }, 1000);
+    const results: Array<{ participants: string[]; delta: number }> = [];
+    office.on(patch => results.push(...(patch.conversations ?? [])));
     for (let t = 1000; t < 1200; t += 0.25) {
       office.tick(t);
       const score = find(office, "cc:a")?.relationships?.["cc:b"];
@@ -656,6 +711,9 @@ for (const activity of ["cooler", "chat"]) {
       assert.equal(find(office, "cc:b")?.relationships?.["cc:a"], score);
       run(office, t + 0.25, 3);
       assert.equal(office.save().records["cc:a"].relationships?.["cc:b"], score);
+      assert.equal(results.length, 1);
+      assert.deepEqual(results[0].participants.slice().sort(), ["cc:a", "cc:b"]);
+      assert.equal(results[0].delta, score);
       return;
     }
     assert.fail("No conversation scored");

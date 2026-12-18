@@ -487,10 +487,13 @@ export class Renderer {
     this.updateParticles(dt, reduced, visible);
     this.swingDoor(dt);
 
+    const now = world.now();
+    for (const [id, result] of world.chatResults) {
+      if (now - result.start >= 1.6) world.chatResults.delete(id);
+    }
     if (this.zoom >= 1) {
-      const now = world.now();
       for (const p of world.people.values()) {
-        if (!p.vis || !p.icon || (p.say && p.sayT > now)) continue;
+        if (!p.vis || !p.icon || world.chatResults.has(p.id) || (p.say && p.sayT > now)) continue;
         const hop = p.icon === "bang" || p.icon === "ask" ? Math.round(Math.abs(Math.sin(this.anim * 4)) * 2) : 0;
         drawIcon(w, p.px!, this.headY(p) - hop, p.icon as Icon);
       }
@@ -868,7 +871,7 @@ export class Renderer {
       tag(p.name, x, y + 9 * dpr, lit ? "#ffd35a" : "rgba(251,238,211,.86)", "#38241d", 13, lit);
     }
     for (const p of this.world.people.values()) {
-      if (!p.vis || !p.say || p.sayT <= now || (zoom / dpr < 1.5 && p.id !== this.selected)) continue;
+      if (!p.vis || !p.say || this.world.chatResults.has(p.id) || p.sayT <= now || (zoom / dpr < 1.5 && p.id !== this.selected)) continue;
       c.font = font(14);
       const lines = this.wrap(p.say, 190 * dpr).slice(0, 3);
       const bw = Math.max(...lines.map((l) => c.measureText(l).width)) + 16 * dpr;
@@ -882,6 +885,33 @@ export class Renderer {
       c.fillRect(Math.round(x - bw / 2), Math.round(y - bh), Math.round(bw), Math.round(bh));
       c.fillStyle = "#38241d";
       lines.forEach((line, i) => c.fillText(line, x, y - bh + (13 + i * 18) * dpr));
+    }
+    // Give the result priority over the chat bubble while it floats up.
+    for (const [id, result] of this.world.chatResults) {
+      const p = this.world.people.get(id);
+      if (!p?.vis) continue;
+      const partner = this.world.people.get(result.partner);
+      const age = Math.max(0, now - result.start);
+      let [x, y] = toScreen(p.px!, this.headY(p));
+      // Keep the two signs apart even when zoomed out or aligned vertically.
+      if (partner?.vis) {
+        const gap = (p.px! - partner.px!) * zoom;
+        const side = Math.sign(gap) || (id < partner.id ? -1 : 1);
+        x += side * Math.max(0, 15 * dpr - Math.abs(gap) / 2);
+      }
+      const reduced = this.reduceMotion.matches;
+      y = Math.max(12 * dpr, y - (12 + (reduced ? 0 : age * 15)) * dpr);
+      c.save();
+      c.font = font(19, true);
+      c.lineJoin = "round";
+      c.lineWidth = 4 * dpr;
+      c.strokeStyle = "#fffdf4";
+      c.fillStyle = result.delta > 0 ? "#087c38" : "#c52232";
+      c.globalAlpha = reduced ? 1 : clamp((1.6 - age) / 0.4, 0, 1);
+      const text = result.delta > 0 ? "+1" : "-1";
+      c.strokeText(text, x, y);
+      c.fillText(text, x, y);
+      c.restore();
     }
   }
 
