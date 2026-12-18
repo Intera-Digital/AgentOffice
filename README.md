@@ -88,7 +88,7 @@ Groups join up: if A works with B and B with C, all three meet. A group goes to 
 ### Office life
 
 - **The office manager** runs a reception desk by the lift. The server makes one up the first time it starts, with a name and a look, and writes them to `office.yaml` under `office.manager`. Change them there, or set `manager: false` for no reception. The manager mostly stays at the desk, but now and then gets a coffee, waters the plants or makes a fuss of the pet. They have a "Front desk" spot in the side panel.
-- **Newcomers check in.** Agents arriving after the office has started, Claude Code subagents included, come up in the lift and stop at reception for two seconds. The manager greets them, and then they go to their desk or meeting. If a whole team arrives at once, three check in at a time and the rest go straight to their desks.
+- **Newcomers check in.** Agents arriving after the office has started come up in the lift and can stop at reception for two seconds. The manager greets up to three at a time. Claude Code helpers head straight to their meeting.
 - **Visitors** turn up about every `visitors` minutes, picked at random around that. A courier brings a parcel, which the manager signs for and carries to someone's desk. Now and then the parcel is for you: the manager takes it up to your office, the door opens for them, and they hand it to you at your desk. Or a guest calls in to see someone, chats with the manager, and leaves by the lift. Both appear in the feed. Visitors aren't agents, so they don't appear in the side panel or the counts.
 - **Pets** (`pet: cat`, `dog`, `both` or `none`): one for every 25 agents, up to 6. They nap and wander; dogs settle less and often trot over to someone. Older files with `cats: false` get no pets.
 - **Idle agents** get coffee, look out of the window, read, nap, visit someone's desk, and chat by the water cooler. A cooler chat brings along another agent who's free. If an agent is given work while away from their desk, a "!" pops up over their head and they hurry back at twice the pace.
@@ -348,7 +348,13 @@ Traits: Coffee addict, Tea never coffee, Professional napper, Will talk to anyon
 
 From source: `npm run claude -- install`, then `npm run claude -- --url localhost:4300`. `agent-office-claude uninstall` removes the hooks again. Both commands only touch their own entries, and `install` keeps a copy of the original file as `settings.json.before-agent-office`.
 
-- **Each project folder is one agent.** Sessions in the same folder are the same person, so they keep their XP and desk. A second session open at the same time gets a seat of its own. Each machine's agents share a team pod (`--team` to change it), and agents get a friendly name you can change in `office.yaml`.
+**Claude Desktop Chat (experimental).** Add `--desktop-chat` to your usual connector command, or set `AGENT_OFFICE_CLAUDE_DESKTOP_CHAT=1`. Open the Chat view in Claude Desktop. It appears as one separate Claude Chat agent per connector, with a reserved desk. The watcher looks for the English **New chat** and **Stop** accessibility controls and sends presence and reply status only. It does not read prompts or replies.
+
+- On macOS, allow Accessibility access for the app launching the connector, and allow it to control System Events if macOS prompts for Automation access.
+- On Windows, run the connector in the same signed-in desktop session as Claude.
+- The Chat view needs to expose its controls. Minimized windows, localized labels, and Claude UI changes may affect detection.
+
+- **Each project folder has a main agent.** It keeps its XP and gets a desk while present. Concurrent sessions in the same folder and subagents are deskless helpers. Claude Code and Desktop Chat use the **Claude** team by default (`--team` to change it).
 - **Subagents are helpers** who report to the session's agent and leave when they finish. While a helper works, it and the session's agent meet in a meeting room, and the agent goes back to their desk when the helper is done. Turn helpers off with `--no-subagents`.
 - **The hooks never get in Claude Code's way.** Each hook is a `curl` that gives up after a second and never fails or prints, so Claude Code works the same whether or not the connector is running. `install --http` uses Claude Code's built-in HTTP hooks instead, which avoids `curl` but logs an error for each event while the connector is off. HTTP hooks are the default on Windows.
 - **Privacy.** Prompts become task titles, and commands and file names show as activity, for anyone watching the office to see. With `--private`, the office shows only "Prompt 3", "Running a command", "Editing a file" and so on. The connector only listens on `127.0.0.1`.

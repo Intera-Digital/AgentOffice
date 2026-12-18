@@ -22,6 +22,18 @@ import type { Logger } from "./util/log.ts";
 
 const MAX_EVENTS = 1000;
 const NAME = /^[\w.@:/-]{1,120}$/;
+// Claude Code uses numeric suffixes to distinguish concurrent sessions/helpers.
+const AGENT_ID = /^[\w.@:/~-]{1,120}$/;
+
+function isClaudeCode(cfg: AgentConfig): boolean {
+  return cfg.source.startsWith("claude-code@") || !!cfg.role?.startsWith("Claude Code · ");
+}
+
+function teamFor(cfg: AgentConfig): string {
+  const desktopSource = /^(?:claude-code|claude-chat)@(.+)$/.exec(cfg.source);
+  if (desktopSource && (!cfg.team || cfg.team === desktopSource[1] || cfg.team === cfg.source)) return "Claude";
+  return cfg.team ?? cfg.source;
+}
 
 interface Source {
   lastSeen: number;
@@ -52,7 +64,7 @@ export class Hub {
 
   /** Agents in office.yaml (and not hidden): their desks are kept while they're out. */
   private knownAgents(config: OfficeConfig): Set<string> {
-    return new Set(["@ops", ...Object.entries(config.agents).filter(([, a]) => !a.hidden).map(([key]) => key)]);
+    return new Set(["@ops", ...Object.entries(config.agents).filter(([, a]) => !a.hidden && !isClaudeCode(a)).map(([key]) => key)]);
   }
 
   private staffOps(): void {
@@ -102,7 +114,7 @@ export class Hub {
   /** Apply one event. Returns an error message, or null. */
   private apply(source: string, ev: ConnectorEvent): string | null {
     if (!ev || typeof ev !== "object") return "not an object";
-    if (typeof ev.agent !== "string" || !NAME.test(ev.agent)) return "\"agent\" must be an id string";
+    if (typeof ev.agent !== "string" || !AGENT_ID.test(ev.agent)) return "\"agent\" must be an id string";
     const key = agentKey(source, ev.agent);
 
     if (ev.type === "agent.bye") {
@@ -203,7 +215,8 @@ export class Hub {
     this.sources.get(source)?.agents.delete(key);
     const temporary = this.temporary.delete(key);
     this.meetingHosts.delete(key);
-    this.office.dismiss(key, gone || temporary);
+    const cfg = this.config.agents[key];
+    this.office.dismiss(key, gone || temporary || !!(cfg && isClaudeCode(cfg)));
   }
 
   private touch(name: string, now: number): Source {
@@ -254,7 +267,7 @@ export class Hub {
       name: cfg.name,
       source: cfg.source,
       role: cfg.role ?? "",
-      team: cfg.team ?? cfg.source,
+      team: teamFor(cfg),
       lead: !!cfg.lead,
       boss: cfg.reportsTo ?? null,
       meetingHost: this.meetingHosts.get(key),

@@ -743,6 +743,26 @@ agents:
 
 // ─── Desks ───────────────────────────────────────────────────────────────────
 
+test("Claude Code releases desks on departure and drops stale desks on restart", () => {
+  const { hub, office, store } = setup();
+  const source = "claude-code@laptop";
+  const main = `${source}:project`;
+  hub.ingest({ source, events: [
+    { type: "agent.hello", agent: "project", team: "laptop" },
+    { type: "agent.hello", agent: "project~2", team: "Claude", reportsTo: "project", temporary: true, meetingHelper: true },
+  ] }, 1000);
+  const desks = (o: Office) => o.init().layout.items.filter(it => it.k === "desk" && it.agent?.startsWith(source + ":")).map(it => it.agent);
+  assert.deepEqual(desks(office), [main]);
+  assert.equal(find(office, main)?.team, "Claude");
+  assert.ok(find(office, `${main}~2`));
+  const again = new Office({ name: "O", timezone: "UTC", speed: 2, pet: "none", saved: office.save() });
+  new Hub(store, again, quiet);
+  assert.deepEqual(desks(again), []);
+  hub.ingest({ source, events: [{ type: "agent.bye", agent: "project" }] }, 1001);
+  assert.deepEqual(desks(office), []);
+  assert.ok(store.config.agents[main]);
+});
+
 test("agents keep their desks while their connector is off, and sit back down when it returns", () => {
   const { hub, office, store } = setup();
   const hello = (agent: string) => ({ type: "agent.hello" as const, agent, team: "T" });

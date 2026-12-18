@@ -24,12 +24,16 @@ test("a session arrives as an agent named for its project folder", () => {
   assert.equal(of(events, "agent.status")[0].state, "idle");
 });
 
-test("the same folder is the same agent next time; a second session at once gets its own", () => {
+test("the same folder keeps its agent; concurrent sessions join as temporary helpers", () => {
   const a = new Sessions({ team: "t" });
   const first = of(run(a, hook("SessionStart")), "agent.hello")[0].agent;
   run(a, hook("SessionEnd", { reason: "prompt_input_exit" }));
   assert.equal(of(run(a, hook("SessionStart", { session_id: "s2" })), "agent.hello")[0].agent, first);
-  assert.equal(of(run(a, hook("SessionStart", { session_id: "s3" })), "agent.hello")[0].agent, `${first}~2`);
+  const extra = of(run(a, hook("SessionStart", { session_id: "s3" })), "agent.hello")[0];
+  assert.equal(extra.agent, `${first}~2`);
+  assert.equal(extra.reportsTo, first);
+  assert.equal(extra.temporary, true);
+  assert.equal(extra.meetingHelper, true);
 });
 
 test("a prompt becomes a task; tools show what's happening; Stop finishes it", () => {
