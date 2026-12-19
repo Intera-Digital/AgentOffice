@@ -31,6 +31,28 @@
       <button id="hide">Hide panel</button>
     </div>
     <section id="card" aria-label="Selection details" hidden></section>
+    <dialog id="metrics" aria-labelledby="metrics-title">
+      <div class="metrics-head">
+        <h2 id="metrics-title">Work completed</h2>
+        <button aria-label="Close metrics" autofocus>×</button>
+      </div>
+      <div class="metrics-body">
+        <div class="metrics-controls">
+          <div role="group" aria-label="Interval">
+            <button aria-pressed="true">Hourly</button><button aria-pressed="false">Daily</button>
+          </div>
+          <div role="group" aria-label="Breakdown">
+            <button aria-pressed="true">Total</button><button aria-pressed="false">By agent</button>
+          </div>
+        </div>
+        <p class="metrics-summary" aria-live="polite"></p>
+        <div class="metrics-plot">
+          <canvas width="326" height="116" role="img"></canvas>
+          <div class="metrics-axis"></div>
+        </div>
+        <div class="metrics-key"></div>
+      </div>
+    </dialog>
     <dialog id="login" aria-labelledby="login-title">
       <form>
         <h2 id="login-title">Office password</h2>

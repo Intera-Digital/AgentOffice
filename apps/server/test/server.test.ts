@@ -1316,3 +1316,19 @@ test("only supplied Paperclip names are locked", () => {
     assert.equal(hub.editAgent({ t: "editAgent", id: "paperclip:b", name }), undefined);
   }
 });
+
+test("board counts coalesce within a patch, survive restart and expire", () => {
+  const { hub, office } = staffed();
+  const updates: unknown[] = [];
+  office.on(patch => { if (patch.work) updates.push(patch.work); });
+  const done = (id: string) => ({ type: "task.done", agent: "a", task: { id, title: id } });
+  hub.ingest({ source: "cc", events: [done("one"), done("two")] }, 1001);
+  office.tick(1002);
+  const agent = find(office, "cc:a")!;
+  assert.deepEqual(updates, [[{ hour: 0, id: agent.id, name: agent.name, colour: agent.look.shirt, count: 2 }]]);
+  const restored = new Office({ name: "Test", timezone: "UTC", speed: 2, pet: "none", saved: office.save() });
+  assert.deepEqual(restored.init().work, updates[0]);
+  restored.now = 16 * 86400;
+  restored.taskDone(agent.id, { id: "three", title: "three" });
+  assert.deepEqual(restored.init().work?.map(r => r.hour), [restored.now]);
+});

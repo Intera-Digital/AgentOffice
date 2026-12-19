@@ -12,6 +12,7 @@ import { PROTOCOL_VERSION } from "@agent-office/protocol";
 import { connect, relayUrl } from "./connection.ts";
 import { askPassword } from "./login.ts";
 import { Renderer } from "./renderer.ts";
+import { Metrics } from "./metrics.ts";
 import { Panel } from "./ui.ts";
 import { World } from "./world.ts";
 
@@ -44,7 +45,9 @@ const world = new World({
   celebrate: (p, n) => renderer?.celebrate(p, n),
   changed: () => panel?.invalidate(),
 });
+const metrics = new Metrics(world);
 renderer = new Renderer(world, $<HTMLCanvasElement>("#office"), {
+  onBoard: () => metrics.open(),
   onSelect: () => panel?.refresh(),
 });
 panel = new Panel(world, renderer, message => connection.send(message));
@@ -63,9 +66,13 @@ const connection = connect(relayUrl(), {
       panel!.setOnline(true);
     }
     if (incompatible) return;
-    if (m.t === "init") world.init(m);
-    else if (m.t === "patch") world.patch(m);
-    else if (m.t === "agentEditResult") panel!.editResult(m);
+    if (m.t === "init") {
+      world.init(m);
+      metrics.reset(m.work ?? []);
+    } else if (m.t === "patch") {
+      world.patch(m);
+      if (m.work) metrics.update(m.work);
+    } else if (m.t === "agentEditResult") panel!.editResult(m);
     else if (m.t === "sources") world.setSources(m.sources);
   },
   online: (up, reason) => {
@@ -100,7 +107,7 @@ else if (innerWidth < 760) setWide(true);
 
 addEventListener("keydown", (e) => {
   const target = e.target as HTMLElement;
-  if (target.closest(".agent-editor")) return;
+  if (target.closest(".agent-editor, #metrics")) return;
   if (target.matches("input, select")) {
     if (e.key === "Escape") {
       panel!.clearSearch();

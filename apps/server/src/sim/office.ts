@@ -8,6 +8,7 @@ import type {
   AgentState,
   AskRef,
   Board,
+  WorkCount,
   CatView,
   FeedItem,
   FeedType,
@@ -25,7 +26,7 @@ import type {
   TaskRef,
   Totals,
 } from "@agent-office/protocol";
-import { conversationPercent, levelFor, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
+import { conversationPercent, levelFor, workHour, workKey, WORK_RETENTION, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
 import type { Activity } from "../appearance/personality.ts";
 import type { Persona } from "../appearance/personas.ts";
 import { buildLayout, layoutView, OWNER_ID, POD_SIZE, roomsFor, type Desk, type Layout, type Place, type PodInput, type Room } from "./layout.ts";
@@ -82,6 +83,7 @@ export interface SavedState {
   records: Record<string, Record_>;
   pods: Record<string, { order: number; slots: Array<string | null> }>;
   feed: FeedItem[];
+  work?: WorkCount[];
   totals: Totals;
 }
 
@@ -274,6 +276,9 @@ export class Office {
   private feed: FeedItem[];
   private feedId: number;
   private totals: Totals;
+  private work = new Map<string, WorkCount>();
+  private changedWork = new Map<string, WorkCount>();
+  private lastWorkHour?: number;
   private tasks = new Map<string, TaskInfo>();
   private cats: Cat[] = [];
   private layout!: Layout;
@@ -331,6 +336,7 @@ export class Office {
     this.pods = saved?.pods ?? {};
     this.feed = saved?.feed ?? [];
     this.feedId = this.feed[0]?.id ?? 0;
+    for (const row of saved?.work ?? []) this.work.set(workKey(row), row);
     this.totals = saved?.totals ?? { runs: 0, failed: 0, done: 0 };
     this.rebuild();
     this.hireManager();
@@ -530,6 +536,18 @@ export class Office {
   taskDone(id: string, task: TaskRef): void {
     const p = this.people.get(id);
     this.totals.done++;
+    const hour = workHour(this.now, this.timezone);
+    if (hour !== this.lastWorkHour) {
+      for (const [key, row] of this.work) {
+        if (row.hour < hour - WORK_RETENTION) this.work.delete(key);
+      }
+      this.lastWorkHour = hour;
+    }
+    const key = workKey({ hour, id });
+    const row = { hour, id, name: p?.name ?? id, colour: p?.look.shirt ?? "#39696b",
+      count: (this.work.get(key)?.count ?? 0) + 1 };
+    this.work.set(key, row);
+    this.changedWork.set(key, row);
     this.trackTask({ id: String(task.id), title: clip(task.title, 90) }, 2, id);
     if (p) {
       const again = p.recentlyDone.has(String(task.id));
@@ -601,6 +619,7 @@ export class Office {
       company: { name: this.name },
       layout: layoutView(this.layout),
       totals: this.totals,
+      work: [...this.work.values()],
       people: [...this.people.values(), ...this.extras.values()].map((p) => this.view(p)),
       cats: this.cats.map((c) => this.catView(c)),
       feed: this.feed.slice(0, 80),
@@ -701,7 +720,7 @@ export class Office {
     for (const p of this.people.values()) {
       records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
     }
-    return { version: 1, stalls: this.stallCount, monitors: this.monitors, records, pods: this.pods, feed: this.feed, totals: this.totals };
+    return { version: 1, stalls: this.stallCount, monitors: this.monitors, records, pods: this.pods, feed: this.feed, work: [...this.work.values()], totals: this.totals };
   }
 
   // ─── Seating ───────────────────────────────────────────────────────────────
@@ -1859,6 +1878,10 @@ export class Office {
     if (this.news.length) {
       patch.feed = this.news;
       patch.totals = this.totals;
+    }
+    if (this.changedWork.size) {
+      patch.work = [...this.changedWork.values()];
+      this.changedWork.clear();
     }
     if (this.boardChanged) patch.board = this.boardView();
     if (this.companyChanged) patch.company = { name: this.name };
