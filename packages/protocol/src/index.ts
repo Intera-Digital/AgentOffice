@@ -449,6 +449,23 @@ export interface Totals {
   done: number;
 }
 
+/** Absolute task.done count for one agent and office hour (Unix seconds). */
+export interface WorkCount {
+  hour: number;
+  id: string;
+  name: string;
+  colour: string;
+  count: number;
+}
+
+export const workKey = (row: Pick<WorkCount, "hour" | "id">) => row.hour + "/" + row.id;
+export const WORK_RETENTION = 15 * 86400; // 14 local days plus daylight saving margin
+
+export function workHour(now: number, timezone: string): number {
+  const minute = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, minute: "numeric" });
+  return (Math.floor(now / 60) - Number(minute.format(now * 1000))) * 60;
+}
+
 /** Board columns (to do, doing, done): agent ids, one sticky note each. */
 export type Board = [Array<string | null>, Array<string | null>, Array<string | null>];
 
@@ -473,6 +490,7 @@ export interface InitMessage {
   people: PersonView[];
   cats: CatView[];
   feed: FeedItem[];
+  work?: WorkCount[];
   board: Board;
   sources: SourceView[];
 }
@@ -489,6 +507,7 @@ export interface PatchMessage {
   gone?: string[];
   feed?: FeedItem[];
   totals?: Totals;
+  work?: WorkCount[];
   board?: Board;
   company?: { name: string };
 }

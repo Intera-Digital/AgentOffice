@@ -17,6 +17,7 @@ import { box, canvas, clamp, ctx2d, faceX, faceY, fillPoly, iso, mix, top, type 
 import { BULB_COLOURS, BULB_GLOWS, christmasLights, GLOW, lit, MINI_TREE, type Bulb } from "./gfx/lights.ts";
 import type { Cat, Person, World } from "./world.ts";
 
+const BOARD = Symbol("board");
 const ZOOMS = [0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 6, 8];
 const SEATED = new Set(["type", "sit", "sofa", "nap"]);
 const FONT = '"Atkinson Hyperlegible", sans-serif';
@@ -51,6 +52,7 @@ interface Particle {
 const inFront = (a: Drawable, b: Drawable) => a.x0 >= b.x1 - 0.001 || a.y0 >= b.y1 - 0.001;
 
 export interface RendererOptions {
+  onBoard?: () => void;
   onSelect?: (id: string | null) => void;
   onHover?: (id: string | null) => void;
 }
@@ -262,7 +264,11 @@ export class Renderer {
       const d = drag;
       drag = null;
       s.style.cursor = "grab";
-      if (d && !d.moved) this.select(this.pick(e), false);
+      if (d && !d.moved) {
+        const target = this.pick(e);
+        if (target === BOARD) this.opts.onBoard?.();
+        else this.select(target, false);
+      }
     });
     s.addEventListener("pointercancel", () => (drag = null));
     s.addEventListener("pointerleave", () => {
@@ -271,7 +277,7 @@ export class Renderer {
   }
 
   /** People, racks and desks in the same projected coordinates as the canvas. */
-  private pick(e: PointerEvent): string | number | PodView | null {
+  private pick(e: PointerEvent): typeof BOARD | string | number | PodView | null {
     const wx = this.camX + (e.offsetX * this.dpr - this.screen.width / 2) / this.zoom;
     const wy = this.camY + (e.offsetY * this.dpr - this.screen.height / 2) / this.zoom;
     let best: Person | null = null;
@@ -313,6 +319,13 @@ export class Renderer {
       if (!nearest || desk.py! > nearest.py!) nearest = desk;
     }
     if (nearest) return nearest.item!.agent!;
+    for (const it of this.world.layout?.items ?? []) {
+      if (it.k !== "board") continue;
+      const [left, base] = iso(it.x - 0.1, it.y);
+      const dx = wx - left;
+      const height = base + dx / 2 - wy;
+      if (dx >= 0 && dx <= 3.2 * 16 && height >= 26 && height <= 60) return BOARD;
+    }
     // Invert iso() only after testing the objects standing on the rug.
     const x = wy / 16 + wx / 32;
     const y = wy / 16 - wx / 32;
