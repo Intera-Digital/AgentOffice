@@ -267,7 +267,7 @@ export interface PersonView {
   gender?: Gender;
   temporary?: boolean;
   id: string;
-  /** Not an agent: the office manager, or a visitor (courier, guest) passing through. */
+  /** Not an agent: the office manager, or a visitor passing through. */
   kind?: "manager" | "visitor" | "owner";
   /** The persona's name, for the card ("Writer"). */
   persona?: string;
@@ -275,6 +275,14 @@ export interface PersonView {
   pace?: number;
   /** Carrying a parcel. */
   carry?: boolean;
+  /** The only cubicle this agent may open on approach. */
+  stallDoor?: number;
+  /** Closed cubicle, only during the private part of a bathroom break. */
+  occupiedStall?: number;
+  washing?: boolean;
+  visitor?: "window" | "pizza" | "maintenance" | "guard" | "photographer" | "candidate" | "pest";
+  effect?: "pose" | "slice" | "flash" | "serve";
+  cleaning?: "vacuum" | "mop";
   name: string;
   source: string;
   role: string;
@@ -333,14 +341,14 @@ export type ItemKind =
   // Solid wall sections (dir and len, like glass); your office's red door, and
   // the server room's door. A door stands in a wall along x and opens towards
   // -y, or with dir 1 along y, opening towards -x.
-  | "wall" | "officedoor" | "serverdoor";
+  | "wcdoor" | "stall" | "sink" | "wall" | "officedoor" | "serverdoor";
 
 /**
  * A stretch of floor: the main room, or a room built on outside it (your
  * office, a meeting room, the server room).
  */
 export interface AreaView {
-  kind: "hall" | "study" | "meeting" | "server";
+  kind: "hall" | "study" | "meeting" | "server" | "bathroom";
   x: number;
   y: number;
   w: number;
@@ -351,6 +359,8 @@ export interface AreaView {
 export type Season = "christmas" | "halloween" | "valentine";
 
 export interface LayoutItem {
+  stall?: number;
+  fullHeight?: boolean;
   rack?: number;
   k: ItemKind;
   x: number;

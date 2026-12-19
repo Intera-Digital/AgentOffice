@@ -1,3 +1,5 @@
+import { drawMouse, drawVisitor, drawWindowCleaner } from "./gfx/visitors.ts";
+import { drawCleaning } from "./gfx/cleaning.ts";
 import { IdleDirector } from "./idle.ts";
 import { drawIdle, lean } from "./gfx/idle.ts";
 /**
@@ -10,7 +12,7 @@ import { drawIdle, lean } from "./gfx/idle.ts";
  */
 import { hasPerk, type Icon, type LayoutItem, type LayoutView, type PodView } from "@agent-office/protocol";
 import { drawCat, drawDog, drawIcon, personSprite } from "./gfx/characters.ts";
-import { buildFloor, chairSprite, deskSprite, deskTopSprite, EMPTY_DESK, footprintFor, furnitureSprite, glassSprite, meetingChairSprite, OFFICE_WALL_H, officeDoorSprite, wallSprite, type Floor } from "./gfx/furniture.ts";
+import { buildFloor, chairSprite, deskSprite, deskTopSprite, EMPTY_DESK, footprintFor, furnitureSprite, glassSprite, meetingChairSprite, OFFICE_WALL_H, officeDoorSprite, wallSprite, wcSideSprite, liftRoof, type Floor } from "./gfx/furniture.ts";
 import { box, canvas, clamp, ctx2d, faceX, faceY, fillPoly, iso, mix, top, type Sprite } from "./gfx/iso.ts";
 import { BULB_COLOURS, BULB_GLOWS, christmasLights, GLOW, lit, MINI_TREE, type Bulb } from "./gfx/lights.ts";
 import type { Cat, Person, World } from "./world.ts";
@@ -31,6 +33,7 @@ interface Drawable {
   item?: LayoutItem & { sprite?: Sprite | null; chair?: boolean };
   person?: Person;
   cat?: Cat;
+  mouseDir?: number;
 }
 
 interface Particle {
@@ -73,6 +76,7 @@ export class Renderer {
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
   private floor: Floor | null = null;
+  private shaftRoof: Sprite | null = null;
   private size: { W: number; D: number } | null = null;
   private items: Drawable[] = [];
   private bulbs: Bulb[] = [];
@@ -110,8 +114,11 @@ export class Renderer {
     this.size = { W: layout.W, D: layout.D };
     if (!layout.pods.some(p => p.key === this.selectedPod)) this.selectedPod = null;
     this.floor = buildFloor(layout);
+    this.shaftRoof = liftRoof(layout);
     this.bulbs = layout.season === "christmas" ? christmasLights(layout) : [];
     this.items = [];
+    this.doorOpen.clear();
+    const hall = layout.areas?.find(a => a.kind === "hall");
     for (const it of layout.items) {
       const fp = footprintFor(it.k, it.dir, it.len);
       if (!fp) continue; // wall-mounted things are part of the floor image or drawn live
@@ -125,7 +132,9 @@ export class Renderer {
         const sprite =
           it.k === "mchair" ? meetingChairSprite(it.dir)
           : it.k === "glass" ? glassSprite(it.dir, it.len)
-          : it.k === "wall" ? wallSprite(it.dir, it.len, it.low)
+          : it.k === "wall" && it.fullHeight && it.dir === 1 && hall && it.y < hall.y
+            ? wcSideSprite(it.len)
+          : it.k === "wall" ? wallSprite(it.dir, it.len, it.low, it.fullHeight)
           : it.k === "officedoor" ? officeDoorSprite(layout.season === "christmas")
           : furnitureSprite(it.k, it.x, it.y, it.dir);
         const [fx0, fy0, fx1, fy1] = fp;
@@ -268,6 +277,7 @@ export class Renderer {
     let best: Person | null = null;
     let bestDist = 17;
     for (const p of this.world.people.values()) {
+      if (p.occupiedStall != null || p.visitor === "window") continue;
       const [x, y] = iso(...this.world.position(p));
       const d = Math.hypot(x - wx, (y - 18 - wy) * 0.75);
       if (d < bestDist) {
@@ -430,9 +440,10 @@ export class Renderer {
     }
 
     // Live wall details: windows follow the sky, the board shows tasks, the door flashes.
+    const cleaner = [...world.people.values()].find(p => p.visitor === "window");
     const someoneWaiting = [...world.people.values()].some((p) => p.st === "waiting");
     for (const it of layout.items) {
-      if (it.k === "window") this.drawWindow(it.x, it.y, day, dusk, visible);
+      if (it.k === "window") this.drawWindow(it.x, it.y, day, dusk, visible, cleaner);
       else if (it.k === "board") {
         world.board.forEach((col, ci) => col.forEach((agent, i) => {
           const x = it.x + 0.1 + ci + (i % 3) * 0.29;
@@ -447,12 +458,31 @@ export class Renderer {
     // Collect everything with a footprint, then draw in dependency order.
     const list: Drawable[] = [];
     for (const d of this.items) if (visible(d.px!, d.py!, 70)) list.push(d);
+    this.occupied.clear();
+    const walkers: { p: Person; x: number; y: number }[] = [];
     for (const p of world.people.values()) {
+      if (p.visitor === "window") {
+        p.vis = false;
+        continue;
+      }
+      if (p.occupiedStall != null) {
+        this.occupied.add(p.occupiedStall);
+        p.vis = false;
+        continue;
+      }
       const [x, y] = world.position(p);
+      if (p.id !== "office:owner" && (p.go || p.pose === "stand")) walkers.push({ p, x, y });
       const [sx, sy] = iso(x, y);
       p.px = Math.round(sx);
       p.py = Math.round(sy);
       p.vis = visible(sx, sy, 50);
+      if (p.vis && p.visitor === "pest" && ((p.pace ?? 1) > 1 || (!p.path && p.icon !== "tick"))) {
+        // The mouse follows the same obstacle-free path a few steps ahead.
+        const mouse = { ...p, t0: p.t0 - 0.5 };
+        const [mx, my] = world.position(mouse);
+        const [px, py] = iso(mx, my);
+        list.push({ mouseDir: mouse.vd ?? p.dir, px, py, x0: mx - 0.1, x1: mx + 0.1, y0: my - 0.1, y1: my + 0.1 });
+      }
       if (p.vis) list.push({ person: p, x0: x - 0.12, x1: x + 0.12, y0: y - 0.12, y1: y + 0.12 });
     }
     for (const c of world.cats.values()) {
@@ -460,6 +490,7 @@ export class Renderer {
       const [sx, sy] = iso(x, y);
       if (visible(sx, sy, 20)) list.push({ cat: c, px: Math.round(sx), py: Math.round(sy), x0: x - 0.15, x1: x + 0.15, y0: y - 0.15, y1: y + 0.15 });
     }
+    this.swingDoor(dt, walkers);
     this.idle.update(world.people, this.anim);
     const grid = new Map<number, Drawable[]>();
     const cell = (x: number, y: number) => ((x / 3) | 0) * 4096 + ((y / 3) | 0);
@@ -482,6 +513,7 @@ export class Renderer {
       this.drawOne(d);
     };
     for (const d of list) draw(d);
+    if (this.shaftRoof) w.drawImage(this.shaftRoof.img, this.shaftRoof.x, this.shaftRoof.y);
     if (this.bulbs.length) this.drawBulbs(visible);
     // A light over your office door: it flashes while someone needs your decision.
     {
@@ -492,7 +524,6 @@ export class Renderer {
 
     if (night > 0) this.applyNight(night, ox, oy, visible);
     this.updateParticles(dt, reduced, visible);
-    this.swingDoor(dt);
 
     const now = world.now();
     for (const [id, result] of world.chatResults) {
@@ -536,7 +567,7 @@ export class Renderer {
     });
   }
 
-  private drawWindow(x: number, y: number, day: number, dusk: number, visible: (x: number, y: number, m: number) => boolean): void {
+  private drawWindow(x: number, y: number, day: number, dusk: number, visible: (x: number, y: number, m: number) => boolean, cleaner?: Person): void {
     const w = this.sc;
     const [sx, sy] = iso(x, y);
     if (!visible(sx, sy, 90)) return;
@@ -547,6 +578,9 @@ export class Renderer {
       const h = 4 + ((i * 5 + Math.floor(y * 3)) % 9);
       faceX(w, x, y + i * 0.25, y + i * 0.25 + 0.22, 27, 27 + h, mix([24, 26, 52], [88, 140, 146], day));
       if (day < 0.4 && i % 2) faceX(w, x, y + i * 0.25 + 0.06, y + i * 0.25 + 0.14, 27 + h - 4, 27 + h - 2, "#ffd35a");
+    }
+    if (cleaner && cleaner.x === x && cleaner.y === y) {
+      drawWindowCleaner(w, cleaner, this.anim, this.world.now() - cleaner.since);
     }
     faceX(w, x, y + 0.71, y + 0.79, 27, 57, "#7a4a30");
     faceX(w, x, y, y + 1.5, 42, 43.5, "#7a4a30");
@@ -564,21 +598,29 @@ export class Renderer {
   }
 
   /** How far open each door is: 0 shut, 1 wide open. */
+  private occupied = new Set<number>();
   private doorOpen = new Map<LayoutItem, number>();
 
   /** Doors open for anyone in the doorway and swing shut after them. */
-  private swingDoor(dt: number): void {
+  private swingDoor(dt: number, walkers: { p: Person; x: number; y: number }[]): void {
     for (const d of this.items) {
       const it = d.item!;
-      if (it.k !== "officedoor" && it.k !== "serverdoor") continue;
-      const [cx, cy] = it.dir ? [it.x, it.y + 0.7] : [it.x + 0.7, it.y];
+      if (it.k !== "officedoor" && it.k !== "serverdoor" && it.k !== "wcdoor" && it.k !== "stall") continue;
+      if (it.stall != null && this.occupied.has(it.stall)) {
+        this.doorOpen.set(it, 0);
+        continue;
+      }
+      const [cx, cy] = it.dir ? [it.x, it.y + 0.7] : [it.x + (it.k === "stall" ? 1 : 0.7), it.y];
       let near = false;
-      for (const p of this.world.people.values()) {
-        if (p.id === "office:owner") continue;
-        const [x, y] = this.world.position(p);
+      for (const { p, x, y } of walkers) {
+        // Passers-by leave other stalls shut. Someone interrupted inside can always exit.
+        if (it.k === "stall" && y >= cy && p.stallDoor !== it.stall) continue;
         // In the doorway: close across the wall, anywhere along the door.
         const [across, along] = it.dir ? [x - cx, y - cy] : [y - cy, x - cx];
-        if (Math.abs(across) < 0.75 && Math.abs(along) < 0.9) near = true;
+        if (Math.abs(across) < (it.k === "stall" ? 1 : 0.75) && Math.abs(along) < 0.85) {
+          near = true;
+          break;
+        }
       }
       this.doorOpen.set(it, clamp((this.doorOpen.get(it) ?? 0) + (near ? 3 : -2) * Math.min(dt, 0.1), 0, 1));
     }
@@ -591,7 +633,11 @@ export class Renderer {
    */
   private drawDoor(it: LayoutItem): void {
     const w = this.sc;
-    const H = OFFICE_WALL_H;
+    const wc = it.k === "wcdoor";
+    const stall = it.k === "stall";
+    const open = this.doorOpen.get(it) ?? 0;
+    if (stall) it = { ...it, x: it.x + 0.3 };
+    const H = wc ? 49 : OFFICE_WALL_H;
     const steel = it.k === "serverdoor";
     const alongY = it.dir === 1;
     // Along the wall (a), and the way it opens (n).
@@ -601,7 +647,6 @@ export class Renderer {
       alongY
         ? box(w, it.x - 0.16, it.y + u0, 0, 0.16, u1 - u0, H, "#a98a63", "#7a4a30", "#5f3826")
         : box(w, it.x + u0, it.y - 0.16, 0, u1 - u0, 0.16, H, "#a98a63", "#7a4a30", "#5f3826");
-    const open = this.doorOpen.get(it) ?? 0;
     const swing = 1 - (1 - open) ** 2;
     const a = (swing * Math.PI) / 2;
     const L = 1.2;
@@ -613,12 +658,28 @@ export class Renderer {
     const at = (u: number, z: number) => iso(hx + dx * L * u, hy + dy * L * u, z);
     const panel = (u0: number, u1: number, z0: number, z1: number, col: string) => fillPoly(w, [at(u0, z0), at(u1, z0), at(u1, z1), at(u0, z1)], col);
     post(0, 0.1);
-    const [face, dark, glass] = steel ? ["#8d969e", "#6f7880", "#bfe3f0"] : ["#c93f26", "#a93420", "#f7d98a"];
+    const [face, dark, glass] = wc || stall ? ["#397b83", "#275969", "#63999c"] : steel ? ["#8d969e", "#6f7880", "#bfe3f0"] : ["#c93f26", "#a93420", "#f7d98a"];
     panel(0, 1, 0, H - 1, swing > 0.5 ? dark : face);
     panel(0.15, 0.85, 22, 36, glass);
     panel(0.15, 0.85, 4, 17, dark);
     panel(0.8, 0.9, 18, 21, steel ? "#d8dde1" : "#ffd35a");
-    if (steel) panel(0.1, 0.9, 18, 20, "#e0a83a");
+    if (wc) {
+      box(w, it.x, it.y - 0.16, H, 1.4, 0.16, 66 - H, "#a98a63", "#efd8ab", "#d9bd8e");
+      faceY(w, it.y, it.x + 0.12, it.x + 1.28, 51, 64, "#244b5a");
+      const glyph = ["1000100111", "1000101000", "1010101000", "1010101000", "0101000111"];
+      glyph.forEach((row, i) => {
+        for (let j = 0; j < row.length; j++) {
+          if (row[j] === "0") continue;
+          const x = it.x + 0.25 + j * 0.09;
+          faceY(w, it.y, x, x + 0.09, 60 - i * 2, 62 - i * 2, "#fffbe6");
+        }
+      });
+    } else if (stall) {
+      const busy = this.occupied.has(it.stall!);
+      panel(0.32, 0.68, 26, 33, "#203945");
+      panel(0.38, 0.62, 27, 32, busy ? "#ff5146" : "#76f6a7");
+      if (busy) panel(0.4, 0.6, 29, 30, "#fffbe6");
+    } else if (steel) panel(0.1, 0.9, 18, 20, "#e0a83a");
     else if (this.world.layout?.season === "christmas") {
       panel(0.3, 0.7, 24, 37, "#2f6b45");
       panel(0.4, 0.6, 27, 34, "#c93f26");
@@ -631,6 +692,7 @@ export class Renderer {
   private drawOne(d: Drawable): void {
     const w = this.sc;
     const world = this.world;
+    if (d.mouseDir != null) return drawMouse(w, d.px!, d.py!, d.mouseDir, this.anim);
     if (d.person) {
       const p = d.person;
       const seated = !p.go && SEATED.has(p.pose);
@@ -648,13 +710,27 @@ export class Renderer {
         w.fillRect(p.px! - 8, p.py! - 1, 16, 2);
       }
       const blink = (this.anim + seed) % 4 < 0.14;
-      const extras = { carry: !!p.carry, santa: world.layout?.season === "christmas" && p.look.style !== "cap" };
+      const extras = { cleaning: !!p.cleaning, carry: !!p.carry, santa: world.layout?.season === "christmas" && p.look.style !== "cap" };
       const idle = this.idle.active.get(p.id);
       if (idle && idle.action !== "hide") {
         drawIdle(w, p, idle, this.anim, blink, extras, world.people.get(idle.partner ?? ""));
         return;
       }
-      w.drawImage(personSprite(p.id, p.look, p.go ? p.vd! : p.dir, pose === "sofa" ? "sit" : pose, frame, blink, p.mug, extras), p.px! - 17, p.py! - 42);
+      const dir = p.go ? p.vd! : p.dir;
+      w.drawImage(personSprite(p.id, p.look, dir, pose === "sofa" ? "sit" : pose, frame, blink, p.mug, extras), p.px! - 17, p.py! - 42);
+      if (p.washing) {
+        const rub = Math.round(Math.sin(this.anim * 12) * 2);
+        w.fillStyle = p.look.skin;
+        w.fillRect(p.px! + 5, p.py! - 17 + rub, 6, 3);
+        w.fillStyle = "#78d9ff";
+        w.fillRect(p.px! + 13, p.py! - 27, 2, 8);
+        w.fillStyle = "#f3fffe";
+        for (let i = 0; i < 4; i++) {
+          w.fillRect(p.px! + 8 + i * 2, p.py! - 17 - Math.floor((this.anim * 10 + i * 5) % 8), 2, 2);
+        }
+      }
+      if (p.visitor || p.effect) drawVisitor(w, p, dir, this.anim);
+      if (p.cleaning) drawCleaning(w, p, dir, this.anim);
       if (idle) drawIdle(w, p, idle, this.anim, blink, extras);
       return;
     }
@@ -716,8 +792,9 @@ export class Renderer {
       } else w.drawImage(chair.img, d.px! + chair.x, d.py! + chair.y);
       return;
     }
-    if (it.k === "officedoor" || it.k === "serverdoor") return this.drawDoor(it);
+    if (it.k === "officedoor" || it.k === "serverdoor" || it.k === "wcdoor") return this.drawDoor(it);
     if (it.sprite) w.drawImage(it.sprite.img, d.px! + it.sprite.x, d.py! + it.sprite.y);
+    if (it.k === "stall") return this.drawDoor(it);
     if (it.k === "xmastree") {
       // Twinkling lights on the tree.
       const lights: Array<[number, number]> = [[-12, 9], [10, 11], [-6, 19], [9, 22], [-9, 28], [3, 27], [6, 36], [-5, 40], [1, 44]];
@@ -770,6 +847,13 @@ export class Renderer {
         // A mini Christmas tree on the desk glows too.
         if (this.bulbs.length && hasPerk(p.level, "plant")) glow(it.x + MINI_TREE.x, it.y + MINI_TREE.y, 25, 26, "255,190,120");
       }
+    }
+    for (const p of this.world.people.values()) {
+      if (p.visitor !== "guard" || !p.vis) continue;
+      const dir = p.go ? p.vd! : p.dir;
+      const x = p.px! + (dir === 1 || dir === 2 ? -46 : 46);
+      const y = p.py! + (dir > 1 ? -9 : 13) + Math.sin(this.anim * 2.3) * 6;
+      l.drawImage(this.glow("255,240,145", 32), Math.round(x - ox - 32), Math.round(y - oy - 24));
     }
     const [dx, dy] = this.world.layout!.door;
     glow(dx, dy, 30, 46, "255,170,70");
@@ -868,7 +952,7 @@ export class Renderer {
     for (const p of this.world.people.values()) {
       if (!p.vis) continue;
       const lit = p.id === this.selected || p.id === this.hovered;
-      if (!names && !lit) continue;
+      if (!lit && (!names || p.effect === "pose" || p.effect === "slice")) continue;
       const [x, y] = toScreen(p.px!, p.py!);
       tag(p.name, x, y + 9 * dpr, lit ? "#ffd35a" : "rgba(251,238,211,.86)", "#38241d", 13, lit);
     }

@@ -18,6 +18,9 @@ export const FOOTPRINTS: Partial<Record<ItemKind, [number, number, number, numbe
   glass: [0, 0, 0, 0], // set per panel: see glassFootprint
   wall: [0, 0, 0, 0], // likewise
   officedoor: [0, -0.06, 1.4, 0.02],
+  wcdoor: [0, -0.06, 1.4, 0.02],
+  stall: [0, -1.8, 2, 0],
+  sink: [0, 0, 1.45, 0.85],
   serverdoor: [0, -0.06, 1.4, 0.02],
   reception: [0, 0, 2.2, 0.5],
   cooler: [-0.25, -0.25, 0.25, 0.25],
@@ -54,9 +57,9 @@ export const LOW_WALL_H = 14;
  * A section of wall, `len` tiles along x (dir 0) or y (dir 1): head height,
  * or knee height (`low`), where it's just the wainscot under a rail.
  */
-export const wallSprite = (dir = 0, len = 1, low = false) =>
-  sprite(`wall${dir}|${len}${low ? "_" : ""}`, (c) => {
-    const H = low ? LOW_WALL_H : OFFICE_WALL_H;
+export const wallSprite = (dir = 0, len = 1, low = false, fullHeight = false) =>
+  sprite(`wall${fullHeight ? "full" : ""}${dir}|${len}${low ? "_" : ""}`, (c) => {
+    const H = fullHeight ? 66 : low ? LOW_WALL_H : OFFICE_WALL_H;
     const panel = low ? H - 3 : 22;
     const rail = low ? H : 24;
     if (dir) {
@@ -66,13 +69,53 @@ export const wallSprite = (dir = 0, len = 1, low = false) =>
       faceX(c, 0, 0, len, panel - 1, rail, "#7a4a30");
       faceX(c, 0, 0, len, 0, 3, "#6b4029");
     } else {
-      box(c, 0, -0.16, 0, len, 0.16, H, low ? "#8f5a38" : "#a98a63", "#efd8ab", "#d9bd8e");
+      if (fullHeight) {
+        // Flush with the hall wall, with no exposed end cap between sections.
+        faceY(c, 0, 0, len, 0, H, "#efd8ab");
+        top(c, 0, -0.16, len, 0.16, H, "#a98a63");
+      } else box(c, 0, -0.16, 0, len, 0.16, H, low ? "#8f5a38" : "#a98a63", "#efd8ab", "#d9bd8e");
       faceY(c, 0, 0, len, 0, panel, "#5e9a94");
       for (let x = 0.5; x < len; x += 0.5) faceY(c, 0, x, x + 0.07, 0, panel - 1, "#528b87");
       faceY(c, 0, 0, len, panel - 1, rail, "#8f5a38");
       faceY(c, 0, 0, len, 0, 3, "#7d4d31");
     }
   });
+
+/** Only the top rail of the shared wall shows beside the lift roof. */
+export const wcSideSprite = (len = 1) =>
+  sprite(`wc-side|${len}`, c => top(c, -0.16, 0, 0.16, len, 66, "#a98a63"));
+
+/** A flush metal roof spans the shaft between the WC and server room.
+ * Keep it on the wall tops, outside the walkable floor. */
+export function liftRoof(layout: LayoutView): Sprite | null {
+  const lift = layout.items.find(it => it.k === "lift");
+  const wc = layout.areas?.find(a => a.kind === "bathroom");
+  const server = layout.servers;
+  if (!lift || !server) return null;
+  const x = wc ? wc.x + wc.w : lift.x;
+  const y = server.y - 0.3;
+  const width = server.x - 0.3 - x;
+  const depth = lift.y - 0.3 - y;
+  if (width <= 0 || depth <= 0) return null;
+  const roof = sprite(`lift-roof|${width}|${depth}`, c => {
+    // Cap the adjoining walls as well so the stair-stepped edges meet.
+    top(c, -0.16, 0, width + 0.46, depth + 0.3, 66, "#a98a63");
+    top(c, 0, 0, width, depth, 66, "#535b65");
+    top(c, 0.09, 0.09, width - 0.18, depth - 0.18, 66, "#bac1c6");
+    top(c, 0.19, 0.19, width - 0.3, depth - 0.3, 66, "#949ca5");
+    for (let i = 1; i < 3; i++) {
+      const seam = i * depth / 3;
+      top(c, 0.18, seam, width - 0.32, 0.08, 66, "#747d87");
+      top(c, 0.18, seam + 0.08, width - 0.32, 0.07, 66, "#b1b8bf");
+    }
+    // Recessed ventilation grille.
+    top(c, width - 1.85, 0.5, 1.4, 1.04, 66, "#c6cbd0");
+    top(c, width - 1.85, 0.5, 1.33, 0.96, 66, "#58616d");
+    for (let i = 0; i < 4; i++) top(c, width - 1.76, 0.6 + i * 0.21, 1.15, 0.1, 66, "#9ca6af");
+  });
+  const [sx, sy] = iso(x, y);
+  return { img: roof.img, x: Math.round(sx) + roof.x, y: Math.round(sy) + roof.y };
+}
 
 /** The red door into your office, in its front wall; a wreath on it at Christmas. */
 export const officeDoorSprite = (christmas = false) =>
@@ -127,6 +170,28 @@ function turn(c: Ctx, turned: boolean) {
 }
 
 const DRAW: Partial<Record<ItemKind, (c: Ctx, turned?: boolean) => void>> = {
+  sink(c) {
+    // Mirror with a glint, porcelain basin, chrome mixer and soap dispenser.
+    faceY(c, 0, 0.06, 1.39, 21, 48, "#3c6570");
+    faceY(c, 0, 0.15, 1.3, 23, 46, "#a3d9e5");
+    for (let i = 0; i < 7; i++) faceY(c, 0, 0.25 + i / 10, 0.36 + i / 10, 32 + i * 2, 36 + i * 2, "#e5faff");
+    box(c, 0.12, 0, 0, 1.21, 0.72, 13, "#a5c4c4", "#578789", "#3e666e");
+    box(c, 0, 0, 13, 1.45, 0.85, 3, "#fffced", "#d8ece8", "#a6c9d0");
+    top(c, 0.24, 0.22, 0.95, 0.48, 16, "#7ca9b5");
+    top(c, 0.35, 0.32, 0.73, 0.32, 16, "#c6e4e8");
+    box(c, 0.64, 0.1, 16, 0.14, 0.12, 5, "#e7fafa", "#6c8898", "#455c67");
+    box(c, 0.64, 0.1, 20, 0.14, 0.36, 2, "#efffff", "#90adb7", "#628594");
+    box(c, 1.18, 0.12, 16, 0.17, 0.18, 4, "#fff8cb", "#faaf74", "#ce8056");
+  },
+  stall(c) {
+    // Open above, with thin opaque partitions and a head rail over the door.
+    box(c, 0, -1.8, 0, 2, 0.09, 44, "#d5e8db", "#538589", "#446975");
+    for (const x of [0, 1.91]) {
+      box(c, x, -1.8, 0, 0.09, 1.8, 44, "#d5e8db", "#75a6a6", "#446975");
+    }
+    for (const x of [0, 1.7]) faceY(c, 0, x, x + 0.3, 0, 44, "#75a6a6");
+    box(c, 0, -0.1, 40, 2, 0.1, 4, "#d5e8db", "#97c1bd", "#446975");
+  },
   coffee(c) {
     box(c, 0, 0, 0, 2.15, 0.75, 14, "#f3e3c2", "#9a5f3b", "#7a4a30");
     for (const x of [0.15, 0.85, 1.55]) faceY(c, 0.75, x, x + 0.5, 2, 11, "#b27248");
@@ -497,6 +562,15 @@ export function buildFloor({ W, D, pods, rooms = [], study, servers, items, seas
     }
   }
 
+  for (const a of areas.filter(a => a.kind === "bathroom")) {
+    top(c, a.x, a.y, a.w, a.h, 0, "#8baeb2");
+    for (let x = 0; x < a.w - 0.05; x++) {
+      for (let y = 0; y < a.h; y++) {
+        top(c, a.x + x, a.y + y, Math.min(1, a.w - x) - 0.06, 0.94, 0, (x + y) % 2 ? "#c5dfd9" : "#e2ece2");
+      }
+    }
+  }
+
   // Meeting rooms: grey-blue carpet tiles inside a pale border.
   for (const r of rooms) {
     top(c, r.x, r.y, r.w, r.h, 0, "#e9e2d2");
@@ -527,6 +601,12 @@ export function buildFloor({ W, D, pods, rooms = [], study, servers, items, seas
   for (const [x0, y0, x1, y1] of walls) {
     if (y0 === y1) faceY(c, y0, x0, x1, 21, 24, "#8f5a38"), faceY(c, y0, x0, x1, 0, 3, "#7d4d31");
     else faceX(c, x0, y0, y1, 21, 24, "#7a4a30"), faceX(c, x0, y0, y1, 0, 3, "#6b4029");
+  }
+
+  // In a narrow shaft the WC back wall projects across the server room.
+  // Keep the upper face of the nearer wall in front of the WC wainscot.
+  if (servers && areas.some(a => a.kind === "bathroom")) {
+    faceX(c, servers.x, servers.y, servers.y + servers.h, 24, 66, "#d9bd8e");
   }
 
   // Fixed things on the walls.

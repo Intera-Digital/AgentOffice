@@ -76,6 +76,7 @@ export interface Record_ {
 }
 
 export interface SavedState {
+  stalls?: number;
   monitors?: MonitorView[];
   version: 1;
   records: Record<string, Record_>;
@@ -86,10 +87,28 @@ export interface SavedState {
 
 interface Conversation { first?: string }
 
+type Cleaning = NonNullable<PersonView["cleaning"]>;
+type Visitor = NonNullable<PersonView["visitor"]>;
+type Visit = "delivery" | "guest" | "parcel" | Cleaning | Visitor;
+
+const VISITORS: Record<Visitor, [string, string, string, string, Look["style"]]> = {
+  window: ["Window cleaner", "Washing the windows", "#3399c7", "#235981", "beanie"],
+  pizza: ["Pizza courier", "Delivering pizza", "#df4336", "#962636", "cap"],
+  maintenance: ["Maintenance worker", "Servicing the coffee machine", "#ee9b32", "#a46032", "cap"],
+  guard: ["Security guard", "Night patrol", "#365889", "#22304f", "cap"],
+  photographer: ["Photographer", "Taking photos", "#765197", "#483861", "bob"],
+  candidate: ["Interview candidate", "Interviewing", "#4b7483", "#293e5d", "short"],
+  pest: ["Pest controller", "Chasing a mouse", "#91ad50", "#586836", "cap"],
+};
+
 type Step =
+  | { gather: "pizza" | "photographer" }
+  | { wash: true }
   | { repaired: string }
   | { go: Point; raw?: boolean; mug?: boolean; carry?: boolean; rush?: boolean }
   | {
+      effect?: PersonView["effect"];
+      occupied?: boolean; washing?: boolean;
       wait: number; pose?: Pose; dir?: number; icon?: Icon; talk?: boolean; conversation?: Conversation;
       /** Say exactly this (instead of a random line). */
       say?: string;
@@ -116,6 +135,15 @@ interface Person extends Profile, Record_ {
   /** Walking speed multiplier for the current walk. */
   pace: number;
   carry: boolean;
+  visitor?: Visitor;
+  effect?: PersonView["effect"];
+  interviewRoom?: string;
+  gathering?: boolean;
+  cleaning?: Cleaning;
+  stall?: number;
+  sink?: number;
+  occupied?: boolean;
+  washing?: boolean;
   /** Just arrived: stop at reception before anything else. */
   checkIn: boolean;
   /** Until when walks are a rush (a task started while they were away from their desk). */
@@ -241,6 +269,7 @@ export class Office {
   private readonly random: () => number;
   private readonly people = new Map<string, Person>();
   private readonly records: Record<string, Record_>;
+  private stallCount: number;
   private pods: SavedState["pods"];
   private feed: FeedItem[];
   private feedId: number;
@@ -261,6 +290,10 @@ export class Office {
   private monitorsChanged = false;
   private repairing: string | null = null;
   private nextVisit = 0;
+  private nextCameo = 0;
+  private seenVisitors = new Set<Visitor>();
+  private nextCleaning = 0;
+  private cleaner: Cleaning = "vacuum";
   private visitSeq = 0;
   private season: Season | null = null;
   private lastSeasonCheck = 0;
@@ -294,6 +327,7 @@ export class Office {
     const saved = options.saved;
     this.monitors = saved?.monitors ?? [];
     this.records = saved?.records ?? {};
+    this.stallCount = saved?.stalls ?? 0;
     this.pods = saved?.pods ?? {};
     this.feed = saved?.feed ?? [];
     this.feedId = this.feed[0]?.id ?? 0;
@@ -319,7 +353,7 @@ export class Office {
     this.name = options.name;
     this.timezone = options.timezone;
     this.speed = options.speed;
-    if (options.visitors !== this.visitors) this.nextVisit = 0;
+    if (options.visitors !== this.visitors) this.nextVisit = this.nextCleaning = this.nextCameo = 0;
     this.visitors = options.visitors;
     const reseason = options.seasonal !== this.seasonal;
     this.seasonal = options.seasonal;
@@ -339,7 +373,7 @@ export class Office {
   }
 
   /** Bring a visitor in now, for demos and tests. A "parcel" is a delivery for you. */
-  visit(kind: "delivery" | "guest" | "parcel"): void {
+  visit(kind: Visit): void {
     this.spawnVisitor(kind);
   }
 
@@ -648,7 +682,7 @@ export class Office {
       }
       const L = this.layout;
       // Dogs like company: they often trot over to someone.
-      const company = dog && this.random() < 0.5 ? this.pick([...this.people.values(), ...this.extras.values()].filter((o) => o.x != null)) : undefined;
+      const company = dog && this.random() < 0.5 ? this.pick([...this.people.values(), ...this.extras.values()].filter((o) => o.x != null && o.visitor !== "window")) : undefined;
       const target: Point = company
         ? [this.where(company)[0] + 0.5, this.where(company)[1] + 0.3]
         : this.random() < (dog ? 0.15 : 0.3) ? L.cat : [1.5 + this.random() * (L.W - 2.5), 1.5 + this.random() * (L.D - 2.5)];
@@ -667,7 +701,7 @@ export class Office {
     for (const p of this.people.values()) {
       records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
     }
-    return { version: 1, monitors: this.monitors, records, pods: this.pods, feed: this.feed, totals: this.totals };
+    return { version: 1, stalls: this.stallCount, monitors: this.monitors, records, pods: this.pods, feed: this.feed, totals: this.totals };
   }
 
   // ─── Seating ───────────────────────────────────────────────────────────────
@@ -767,7 +801,8 @@ export class Office {
 
     // Rooms for everyone with a desk, here or not, so the office keeps its shape while they're out.
     const desked = Object.values(pods).reduce((n, pod) => n + pod.slots.filter(Boolean).length, 0);
-    const layout = buildLayout(inputs, roomsFor(Math.max(present.length - helpers.size, desked)), { season: this.season, reception: !!this.managerProfile, savedSites: this.monitors.length });
+    this.stallCount = Math.max(this.stallCount, roomsFor(desked + helpers.size));
+    const layout = buildLayout(inputs, roomsFor(Math.max(present.length - helpers.size, desked)), { stalls: this.stallCount, season: this.season, reception: !!this.managerProfile, savedSites: this.monitors.length });
     const shape = JSON.stringify([layout.W, layout.D, layout.items, layout.pods]);
     const changed = shape !== this.shape;
     if (changed) this.layoutChanged = true;
@@ -831,7 +866,8 @@ export class Office {
       } else if (p.kind === "owner") {
         if (changed) this.seatOwner();
       } else if (changed) {
-        this.queue(p, p.act, [{ go: layout.lift }, { end: true }]);
+        p.interviewRoom = undefined;
+        this.queue(p, p.act, p.visitor === "window" ? [{ end: true }] : [{ go: layout.lift }, { end: true }]);
       }
     }
     if (changed) {
@@ -951,22 +987,178 @@ export class Office {
   private scheduleVisitors(now: number): void {
     const forYou = this.extras.has(OWNER_ID);
     if (!this.visitors || !this.extras.has(MANAGER_ID) || (!this.people.size && !forYou)) return;
+    // Cleaning runs independently so it never displaces a delivery or guest.
+    if (!this.nextCleaning) this.nextCleaning = now + this.visitors * 60 * (0.5 + this.random());
+    if (now >= this.nextCleaning) {
+      this.nextCleaning = now + this.visitors * 60 * (0.5 + this.random());
+      if (![...this.extras.values()].some(p => p.cleaning)) {
+        this.spawnVisitor(this.cleaner);
+        this.cleaner = this.cleaner === "vacuum" ? "mop" : "vacuum";
+      }
+    }
     if (!this.nextVisit) this.nextVisit = now + this.visitors * 60 * (0.6 + this.random() * 0.8);
-    if (now < this.nextVisit) return;
+    this.scheduleCameo(now);
+    if (now < this.nextVisit || [...this.extras.values()].some(p => p.interviewRoom)) return;
     this.nextVisit = now + this.visitors * 60 * (0.6 + this.random() * 0.8);
     // Now and then the parcel's for you; with nobody else in, it always is.
     const roll = this.random();
     this.spawnVisitor(!this.people.size || (forYou && roll < 0.25) ? "parcel" : roll < 0.6 ? "delivery" : "guest");
   }
 
-  /**
-   * A courier drops off a parcel (for someone, or for you), or a guest calls
-   * in to see someone. Both leave by the lift.
-   */
-  private spawnVisitor(kind: "delivery" | "guest" | "parcel"): void {
+  /** Draw without replacement so even the rarer visitors get a turn. */
+  private scheduleCameo(now: number): void {
+    const interval = () => this.visitors * 30 * (0.65 + this.random() * 0.7);
+    if (!this.nextCameo) this.nextCameo = now + interval();
+    if (now < this.nextCameo) return;
+    this.nextCameo = now + interval();
+    if ([...this.extras.values()].some(p => p.visitor)) return;
+    const date = new Date(now * 1000);
+    let hour: number;
+    try {
+      hour = Number(new Intl.DateTimeFormat("en-GB", {
+        timeZone: this.timezone, hour: "2-digit", hourCycle: "h23",
+      }).format(date));
+    } catch {
+      hour = date.getHours();
+    }
+    const canGather = this.availableAgents().length > 0;
+    const choices = (Object.keys(VISITORS) as Visitor[]).filter(kind => {
+      if (kind === "guard") return hour >= 21 || hour < 6;
+      if (kind === "window") return this.layout.items.some(i => i.k === "window");
+      if (kind === "candidate") return this.nextVisit > now && this.extras.get(MANAGER_ID)?.act === "At reception" && this.freeInterviewRoom();
+      if (kind === "photographer" || kind === "pizza") return canGather;
+      return true;
+    });
+    if (choices.every(k => this.seenVisitors.has(k))) this.seenVisitors.clear();
+    const kind = this.pick(choices.filter(k => !this.seenVisitors.has(k)));
+    this.seenVisitors.add(kind);
+    this.spawnVisitor(kind);
+  }
+
+  private freeInterviewRoom(): Room | undefined {
+    return this.layout.rooms.find(r => !this.meetings.has(r.key) &&
+      ![...this.extras.values()].some(p => p.interviewRoom === r.key));
+  }
+
+  private availableAgents(): Person[] {
+    return [...this.people.values()].filter(p =>
+      p.st === "idle" && p.desk && !p.meeting && !p.checkIn && p.pose !== "nap" && !p.path &&
+      p.stall == null && p.sink == null && !p.conversation && !p.gathering);
+  }
+
+  private cameo(kind: Visitor, m: Person, front: Point[]): void {
+    const { lift, spots, items, desks } = this.layout;
+    const room = kind === "candidate" ? this.freeInterviewRoom() : undefined;
+    if (kind === "candidate" && !room) return;
+    const [name, act, shirt, shirt2, style] = VISITORS[kind];
+    const v = this.person(`visitor:${++this.visitSeq}`, "visitor", {
+      name, source: "office", role: act, team: "", lead: false, boss: null,
+      look: { ...m.look, shirt, shirt2, hat: shirt, style, pants: "#34384d",
+        glasses: kind === "photographer", beard: kind === "maintenance" },
+      traits: [], likes: m.likes, lines: [], url: null, persona: m.persona,
+    });
+    v.visitor = kind;
+    [v.x, v.y] = lift;
+    const steps: Step[] = [];
+    if (kind === "window") {
+      const windows = items.filter(i => i.k === "window");
+      if (!windows.length) return;
+      const pane = this.pick(windows);
+      v.x = pane.x;
+      v.y = pane.y;
+      steps.push({ wait: 14, dir: 0 }, { end: true });
+    } else {
+      if (kind === "maintenance") {
+        steps.push({ go: spots.coffee[0] }, { wait: 8, dir: 3, icon: "gear" },
+          { wait: 2, dir: 3, icon: "tick", say: "Good as new!" });
+      } else if (kind === "guard" || kind === "pest") {
+        const aisles = Object.values(desks).map(d => d.side);
+        const stops = [spots.board[1], ...(aisles.length ? [this.pick(aisles)] : []), spots.cooler[0], front[0]];
+        for (const [i, go] of stops.entries()) {
+          steps.push({ go, rush: kind === "pest" }, { wait: kind === "pest" ? 0.8 : 3, dir: i % 4 });
+        }
+        if (kind === "pest") steps.push({ wait: 2, dir: 0, icon: "tick", say: "Gotcha!" });
+      } else if (kind === "candidate" && room) {
+        v.interviewRoom = room.key;
+        const [guest, host] = room.places;
+        const travel = (from: Point, to: Point) => pathLength(this.route(...from, ...to)) / this.speed;
+        const arrival = travel(lift, front[1]);
+        const manager = this.where(m);
+        const meet = Math.max(arrival + 5, travel(manager, front[2]) + 2);
+        const seated = Math.max(meet + travel(front[2], host.at), meet + 1 + travel(front[1], guest.at));
+        steps.push({ go: front[1] }, { wait: meet + 1 - arrival, dir: 0, say: "I’m here for my interview.", icon: "dots" },
+          { go: guest.at }, { wait: seated + 12 - meet - 1 - travel(front[1], guest.at), pose: "sit", dir: guest.dir, say: "Nice to meet you!" });
+        this.queue(m, "Hosting an interview", [
+          { go: front[2] }, { wait: meet - travel(manager, front[2]), dir: 2, say: "Right this way!" },
+          { go: host.at }, { wait: seated + 12 - meet - travel(front[2], host.at), pose: "sit", dir: host.dir, icon: "clipboard" },
+          { go: m.desk!.seat }, { wait: 5, dir: 1 },
+        ]);
+      } else if (kind === "pizza" || kind === "photographer") {
+        const [x, y] = spots.board[1];
+        steps.push({ go: [x, y + 2.15] }, { gather: kind });
+      }
+      steps.push({ go: lift }, { end: true });
+    }
+    this.extras.set(v.id, v);
+    this.queue(v, act, steps);
+  }
+
+  /** Invite only agents who are free when the visitor arrives. Account for their walk. */
+  private gather(v: Person, kind: "pizza" | "photographer"): void {
+    const photo = kind === "photographer";
+    const guests = this.availableAgents().sort((a, b) =>
+      Math.hypot(a.x! - v.x!, a.y! - v.y!) - Math.hypot(b.x! - v.x!, b.y! - v.y!)).slice(0, 4);
+    const group = guests.map((p, i) => {
+      // A diagonal in tile space reads as a row facing the camera on screen.
+      const offset = (i - (guests.length - 1) / 2) * 0.58;
+      const at: Point = [v.x! + offset, v.y! - 1.65 - offset];
+      return { p, at, walk: pathLength(this.route(p.x!, p.y!, ...at)) / this.speed };
+    });
+    const ready = Math.max(1, ...group.map(g => g.walk)) + 1;
+    for (const { p, at, walk } of group) {
+      this.queue(p, photo ? "Posing for a photo" : "Pizza break", [
+        { go: at }, { wait: ready - walk + (photo ? 3 : 6), dir: 1, icon: photo ? "star" : "heart", effect: photo ? "pose" : "slice" },
+        { go: p.desk!.seat }, { wait: 6, dir: 0, pose: "sit" },
+      ]);
+      p.gathering = true;
+    }
+    if (photo) {
+      v.q.unshift({ wait: ready, dir: 3, say: group.length ? "Group photo!" : "Office portrait!" },
+        { wait: 1.5, dir: 3, say: "Cheese!" }, { wait: 0.35, dir: 3, effect: "flash" }, { wait: 1, dir: 3 });
+    } else {
+      v.q.unshift({ wait: ready, dir: 3, say: "Pizza’s here!" }, { wait: 6, dir: 3, effect: "serve" });
+    }
+  }
+
+  private spawnVisitor(kind: Visit): void {
     const m = this.extras.get(MANAGER_ID);
     const R = this.layout.reception;
     if (!m || !R) return;
+    if (kind === "vacuum" || kind === "mop") {
+      const vacuum = kind === "vacuum";
+      const look: Look = vacuum
+        ? { ...m.look, shirt: "#39b6a5", shirt2: "#217576", pants: "#354660", style: "cap", hat: "#278c89", glasses: false, beard: false }
+        : { ...m.look, shirt: "#8694ef", shirt2: "#5354a2", pants: "#343456", style: "bun", glasses: true, beard: false };
+      const v = this.person(`visitor:${++this.visitSeq}`, "visitor", {
+        name: vacuum ? "Cleaner" : "Custodian", source: "office", role: "Housekeeping", team: "",
+        lead: false, boss: null, look, traits: [], likes: m.likes, lines: [], url: null, persona: m.persona,
+      });
+      v.cleaning = kind;
+      const { lift, spots, desks } = this.layout;
+      [v.x, v.y] = lift;
+      this.extras.set(v.id, v);
+      const aisles = Object.values(desks).map(d => d.side);
+      const stops = vacuum
+        ? [R.front[0], this.pick(aisles.length ? aisles : spots.board), this.pick(spots.lobby)]
+        : [this.pick(spots.cooler), this.pick(spots.coffee), R.front[2]];
+      const steps: Step[] = [];
+      for (const go of stops) {
+        steps.push({ go }, { wait: 3, dir: 0 }, { wait: 3, dir: 1 });
+      }
+      this.queue(v, vacuum ? "Vacuuming" : "Mopping", [...steps, { go: lift }, { end: true }]);
+      return;
+    }
+    if (kind !== "parcel" && kind !== "guest" && kind !== "delivery") return this.cameo(kind, m, R.front);
     const you = kind === "parcel" ? this.extras.get(OWNER_ID) : undefined;
     if (kind === "parcel" && !you) return;
     const host = you ?? this.pick([...this.people.values()].filter((p) => p.desk && p.st !== "leaving"));
@@ -1053,7 +1245,8 @@ export class Office {
   private regroup(): void {
     this.lastRegroup = this.now;
     this.handoffs = this.handoffs.filter(([, , until]) => until > this.now);
-    const rooms = this.layout?.rooms ?? [];
+    const reserved = new Set([...this.extras.values()].map(p => p.interviewRoom));
+    const rooms = this.layout.rooms.filter(r => !reserved.has(r.key));
 
     // Union-find over the people who can be in a meeting.
     const parent = new Map<string, string>();
@@ -1246,8 +1439,11 @@ export class Office {
     const atDesk: Step[] = [{ go: seat }, { wait: between(8, 20), pose: "sit", dir: 0 }];
     if (stayAtDesk) return this.queue(p, "At their desk", atDesk);
 
+    const draw = this.random();
+    if (draw >= 0.94 && this.bathroomBreak(p)) return;
+
     const likes = Object.entries(p.likes) as Array<[Activity, number]>;
-    let roll = this.random() * likes.reduce((sum, [, w]) => sum + w, 0);
+    let roll = (draw < 0.94 ? draw / 0.94 : this.random()) * likes.reduce((sum, [, w]) => sum + w, 0);
     let choice: Activity = "desk";
     for (const [k, w] of likes) {
       if ((roll -= w) <= 0) {
@@ -1299,7 +1495,7 @@ export class Office {
       case "cooler": {
         // Bring someone else who's at a loose end, if anyone is.
         const friend = this.pick([...this.people.values()].filter((o) =>
-          o !== p && o.st === "idle" && o.desk && !o.meeting && !o.checkIn && !o.act.startsWith("Chatting")));
+          o !== p && o.st === "idle" && o.desk && !o.meeting && !o.checkIn && o.stall == null && o.sink == null && !o.gathering && !o.act.startsWith("Chatting")));
         const other = friend ? this.near(friend, S.cooler.filter((c) => c !== spot)) : null;
         if (friend && other) {
           const face = (a: Point, b: Point) => (Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) ? (b[0] > a[0] ? 0 : 2) : b[1] > a[1] ? 1 : 3);
@@ -1348,6 +1544,22 @@ export class Office {
     p.spot = spot;
   }
 
+  private bathroomBreak(p: Person): boolean {
+    const taken = new Set([...this.people.values()].map(o => o.stall));
+    const free = this.layout.stalls.map((_, i) => i).filter(i => !taken.has(i));
+    if (!free.length) return false;
+    const stall = this.pick(free);
+    const inside = this.layout.stalls[stall];
+    const front: Point = [inside[0], inside[1] + 1.5];
+    this.queue(p, "Bathroom break", [
+      { go: front }, { wait: 0.4, dir: 3 }, { go: inside },
+      { wait: 10, dir: 3, occupied: true },
+      { go: front }, { wash: true },
+    ]);
+    p.stall = stall;
+    return true;
+  }
+
   /** One of the three nearest free spots, so people don't stack up. */
   private near(p: Person, spots: Point[]): Point | null {
     const taken = new Set([...this.people.values()].filter((o) => o !== p && o.spot).map((o) => o.spot));
@@ -1359,6 +1571,11 @@ export class Office {
 
   private queue(p: Person, act: string, steps: Step[]): void {
     this.halt(p);
+    // Replacing a plan (including an urgent task) releases both reservations.
+    p.gathering = false;
+    p.effect = undefined;
+    p.stall = p.sink = undefined;
+    p.washing = false;
     const manager = this.extras.get(MANAGER_ID);
     const front = this.layout.reception?.front;
     if (p.checkIn && (p.st === "leaving" || !manager || !front)) p.checkIn = false;
@@ -1384,6 +1601,16 @@ export class Office {
 
   private next(p: Person): void {
     p.conversation = undefined;
+    if (p.effect === "pose" || p.effect === "slice") {
+      p.gathering = false;
+      p.act = "At their desk";
+    }
+    p.effect = undefined;
+    if (p.washing) {
+      p.sink = undefined;
+      p.act = "At their desk";
+    }
+    p.occupied = p.washing = false;
     const step = p.q.shift();
     if (!step) {
       p.until = FOREVER;
@@ -1393,6 +1620,24 @@ export class Office {
         p.spot = null;
         this.idle(p, false);
       }
+      return;
+    }
+    if ("gather" in step) {
+      this.gather(p, step.gather);
+      return this.next(p);
+    }
+    if ("wash" in step) {
+      const busy = new Set([...this.people.values()].map(o => o.sink));
+      const sink = this.layout.sinks.findIndex((_, i) => !busy.has(i));
+      if (sink < 0) {
+        p.q.unshift({ wait: 0.5 }, step);
+        return this.next(p);
+      }
+      this.queue(p, "Washing hands", [
+        { go: this.layout.sinks[sink] }, { wait: 3, dir: 3, washing: true },
+        { go: p.desk!.seat }, { wait: 8, pose: "sit", dir: 0 },
+      ]);
+      p.sink = sink;
       return;
     }
     if ("repaired" in step) {
@@ -1416,6 +1661,7 @@ export class Office {
     }
     this.dirty.add(p);
     if ("go" in step) {
+      if (p.interviewRoom && p.pose === "sit") p.interviewRoom = undefined;
       if (Math.hypot(step.go[0] - p.x!, step.go[1] - p.y!) < 0.05) return this.next(p);
       p.path = step.raw ? [[p.x!, p.y!], step.go] : this.route(p.x!, p.y!, ...step.go);
       p.t0 = this.now;
@@ -1427,6 +1673,9 @@ export class Office {
       p.until = this.now + pathLength(p.path) / (this.speed * p.pace);
     } else {
       if (p.id === "@ops" && step.pose === "sit") p.act = "Monitoring sites";
+      p.effect = step.effect;
+      p.occupied = step.occupied;
+      p.washing = step.washing;
       p.pose = step.pose ?? "stand";
       p.dir = step.dir ?? p.dir;
       p.icon = step.icon ?? null;
@@ -1566,6 +1815,11 @@ export class Office {
     return {
       ...(p.kind !== "agent" ? { kind: p.kind } : {}),
       ...(p.pace !== 1 ? { pace: p.pace } : {}),
+      ...(p.occupied ? { occupiedStall: p.stall } : p.stall != null ? { stallDoor: p.stall } : {}),
+      ...(p.washing ? { washing: true } : {}),
+      ...(p.visitor ? { visitor: p.visitor } : {}),
+      ...(p.effect ? { effect: p.effect } : {}),
+      ...(p.cleaning ? { cleaning: p.cleaning } : {}),
       ...(p.carry ? { carry: true } : {}),
       ...(p.kind === "agent" || p.kind === "manager" ? { persona: p.persona.label } : {}),
       nameLocked: p.nameLocked, gender: p.gender, temporary: p.temporary,

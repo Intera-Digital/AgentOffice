@@ -60,6 +60,7 @@ export interface Reception {
 }
 
 export interface LayoutOptions {
+  stalls?: number;
   savedSites?: number;
   season?: Season | null;
   /** Leave room for a reception desk (when there's a manager). */
@@ -102,6 +103,8 @@ export interface ServerRoom extends RoomView {
 }
 
 export interface Layout extends LayoutView {
+  stalls: Point[];
+  sinks: Point[];
   rooms: Room[];
   study: Study;
   servers: ServerRoom;
@@ -168,10 +171,12 @@ interface Plan {
   front: number;
 }
 
+const bathroomWidth = (stalls: number) => stalls ? 5.6 + stalls * 2 : 0;
+
 /** The back wall's essentials must fit, whatever else does. */
 function minWidth(options: LayoutOptions): number {
   const corner = options.season === "christmas" || options.season === "halloween" ? 1.3 : 0;
-  return Math.ceil(0.4 + corner + 1.9 + 2.5 + 3.5 + 0.4 + (options.reception ? 3.0 : 0) + 2.6 + 0.3 + serverWidth(options));
+  return Math.ceil(0.4 + corner + 1.9 + 2.5 + 3.5 + 0.4 + bathroomWidth(Math.max(1, options.stalls ?? 0)) + (options.reception ? 3.0 : 0) + 2.6 + 0.3 + serverWidth(options));
 }
 
 /**
@@ -235,6 +240,8 @@ function pack(blocks: Block[], rooms: number, options: LayoutOptions): Plan {
 }
 
 export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOptions = {}): Layout {
+  const count = Math.max(options.stalls ?? 0, roomsFor(pods.reduce((n, pod) => n + pod.slots.filter(Boolean).length, 0)));
+  options = { ...options, stalls: count };
   const season = options.season ?? null;
   const sized: SizedPod[] = pods.map((p) => {
     const n = Math.max(1, p.slots.length);
@@ -329,11 +336,11 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
   // everything's moved along at the end): the red door in the shared wall,
   // solid walls cut away so you can see in, your desk facing the door, and
   // bookshelves on the wall behind you.
-  const wall = (x0: number, y0: number, x1: number, y1: number, low = false) => {
+  const wall = (x0: number, y0: number, x1: number, y1: number, low = false, fullHeight = false) => {
     const along = y0 === y1 ? 0 : 1;
     const len = along ? y1 - y0 : x1 - x0;
     for (let s = 0; s < len - 0.001; s += 1) {
-      add("wall", along ? x0 : x0 + s, along ? y0 + s : y0, undefined, { dir: along, len: Math.round(Math.min(1, len - s) * 100) / 100, ...(low ? { low } : {}) });
+      add("wall", along ? x0 : x0 + s, along ? y0 + s : y0, undefined, { dir: along, len: Math.round(Math.min(1, len - s) * 100) / 100, ...(low ? { low } : {}), ...(fullHeight ? { fullHeight } : {}) });
     }
     solid.push(along ? [x0 - 0.2, y0, x0 + 0.05, y1] : [x0, y0 - 0.2, x1, y0 + 0.05]);
   };
@@ -414,7 +421,34 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
     end -= backWall.reception[0];
     backWall.reception[1](end);
   }
-  const mainW = end - 0.3;
+  // Keep the WC doorway just before reception. Grow the row of stalls to its left.
+  const wcWidth = bathroomWidth(count);
+  const wcX = end - wcWidth;
+  const stalls: Point[] = [];
+  const sinks: Point[] = [];
+  if (count) {
+    const entrance = end - 2.1;
+    wall(wcX, 0, entrance, 0, false, true);
+    wall(entrance + 1.4, 0, end, 0, false, true);
+    wall(end, -SERVER_H, end, 0, false, true);
+    add("wcdoor", entrance, 0);
+    for (let i = 0; i < 2; i++) {
+      const x = wcX + 0.25 + i * 1.6;
+      add("sink", x, -SERVER_H + 0.1, [x, -SERVER_H, x + 1.45, -SERVER_H + 0.95]);
+      sinks.push([x + 0.72, -SERVER_H + 1.4]);
+    }
+    for (let i = 0; i < count; i++) {
+      const x = wcX + 3.6 + i * 2;
+      const y = -SERVER_H + 1.8;
+      add("stall", x, y, undefined, { stall: i });
+      // Solid partitions, with an opening centred on the door.
+      for (const edge of [x, x + 2]) {
+        solid.push([edge - 0.06, -SERVER_H, edge + 0.06, y], [edge - 0.3, y - 0.1, edge + 0.3, y]);
+      }
+      stalls.push([x + 1, y - 0.85]);
+    }
+  }
+  const mainW = wcX - 0.3;
   const backDecor = ["plant", "board", "coffee", "plant", "board", "plant"];
   for (let n = 0; n < 200; ) {
     const k = backDecor[n++ % backDecor.length];
@@ -469,11 +503,13 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
   const areas: AreaView[] = [
     { kind: "hall", x: 0, y: 0, w: W, h: D },
     { kind: "study", x: S0, y: SY, w: STUDY_W, h: STUDY_H },
+    ...(count ? [{ kind: "bathroom" as const, x: wcX, y: -SERVER_H, w: wcWidth, h: SERVER_H }] : []),
     { kind: "server", x: R0, y: -SERVER_H, w: width, h: SERVER_H },
     ...rooms.map(({ x, y, w, h }): AreaView => ({ kind: "meeting", x, y, w, h })),
   ];
   const walls: Array<[number, number, number, number]> = [
-    [0, 0, R0, 0], [R0, -SERVER_H, W, -SERVER_H], [R0, -SERVER_H, R0, 0], [0, 0, 0, SY], [S0, SY, 0, SY], [S0, SY, S0, D],
+    ...(count ? [[0, 0, wcX, 0], [wcX, -SERVER_H, wcX, 0], [wcX, -SERVER_H, end, -SERVER_H], [end, 0, R0, 0]] as Rect[] : [[0, 0, R0, 0] as Rect]),
+    [R0, -SERVER_H, W, -SERVER_H], [R0, -SERVER_H, R0, 0], [0, 0, 0, SY], [S0, SY, 0, SY], [S0, SY, S0, D],
   ];
 
   // Move everything along so your office starts at x = 0 and the server room at y = 0.
@@ -488,13 +524,15 @@ export function buildLayout(pods: PodInput[], roomCount = 0, options: LayoutOpti
   for (const r of rooms) r.places.forEach((pl) => mv(pl.at)), mv(r.centre);
   [study.seat, study.outside, study.inside, study.beside, door].forEach(mv);
   servers.spots.forEach(mv);
+  stalls.forEach(mv);
+  sinks.forEach(mv);
   if (reception) mv((reception as Reception).seat), (reception as Reception).front.forEach(mv);
   for (const a of areas) (a.x += O), (a.y += OY);
   for (const w of walls) (w[0] += O), (w[2] += O), (w[1] += OY), (w[3] += OY);
   const pod = sized.map(({ key, name, slots, x, y, w, h }): PodView => ({ key, name, members: slots.filter((id): id is string => !!id), x: x + O, y: y + OY, w, h }));
 
   return {
-    W: Math.ceil(O + W + (right ? ROOM_W : 0)), D: OY + D + (front ? ROOM_W : 0), items, solid, desks, spots, lift: [lift + O, 0.6 + OY], door,
+    W: Math.ceil(O + W + (right ? ROOM_W : 0)), D: OY + D + (front ? ROOM_W : 0), items, solid, desks, spots, stalls, sinks, lift: [lift + O, 0.6 + OY], door,
     cat: [2.35 + O, 0.8 + OY + (corner ? 1.3 : 0)], pods: pod, rooms, study, servers, reception, areas, walls,
     ...(season ? { season } : {}),
   };
