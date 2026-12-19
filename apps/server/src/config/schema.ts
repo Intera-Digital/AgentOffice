@@ -4,6 +4,7 @@
  */
 import type { Gender, HairStyle, Look, Season } from "@agent-office/protocol";
 import { CLOTHES, HAIR, HAIR_STYLES, PANTS, SKIN, isHex, resolvePair, shade, randomAppearance } from "@agent-office/protocol/appearance";
+import { isDeskStyle, type DeskStyle } from "@agent-office/protocol";
 import { ACTIVITIES, PERSONALITY_TAGS, TRAITS, type Activity } from "../appearance/personality.ts";
 import { EMOTES, mergePersonas, personaForRole, type Emote, type PersonaConfig } from "../appearance/personas.ts";
 import { seededRandom } from "../util/random.ts";
@@ -26,6 +27,7 @@ export interface LookConfig {
 
 export interface AgentConfig {
   nameLocked?: boolean;
+  deskStyle?: DeskStyle | "auto";
   gender?: Gender;
   name: string;
   source: string;
@@ -262,6 +264,7 @@ function normaliseAgent(key: string, a: Record<string, unknown>, warn: (msg: str
   };
   for (const f of ["role", "team", "reportsTo", "firstSeen", "persona"] as const) if (typeof a[f] === "string") out[f] = a[f] as string;
   if (typeof a.nameLocked === "boolean") out.nameLocked = a.nameLocked;
+  if (isDeskStyle(a.deskStyle) || a.deskStyle === "auto") out.deskStyle = a.deskStyle;
   if (a.gender === "male" || a.gender === "female") out.gender = a.gender;
   if (a.lead === true) out.lead = true;
   if (a.hidden === true) out.hidden = true;

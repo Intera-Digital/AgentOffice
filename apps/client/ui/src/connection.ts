@@ -2,7 +2,7 @@
  * WebSocket to the local client app, which relays the office server's stream.
  * Reconnects with backoff, and passes on why it dropped.
  */
-import { CLOSE_CODES, type DeletePod, type EditAgent, type ServerMessage } from "@agent-office/protocol";
+import { CLOSE_CODES, type EditOffice, type DeletePod, type EditAgent, type ServerMessage } from "@agent-office/protocol";
 
 export interface ConnectionHandlers {
   message: (m: ServerMessage) => void;
@@ -13,7 +13,7 @@ export interface ConnectionHandlers {
 }
 
 export interface Connection {
-  send: (message: DeletePod | EditAgent) => boolean;
+  send: (message: DeletePod | EditAgent | EditOffice) => boolean;
   /** Try again now, e.g. after logging in. */
   retry: () => void;
   close: () => void;

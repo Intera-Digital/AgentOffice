@@ -29,6 +29,8 @@ import type {
 import { conversationPercent, levelFor, workHour, workKey, WORK_RETENTION, PERKS, PROTOCOL_VERSION, XP } from "@agent-office/protocol";
 import type { Activity } from "../appearance/personality.ts";
 import type { Persona } from "../appearance/personas.ts";
+import { simulated, currentSky, location } from "./weather.ts";
+import { installed, standard, validDesign, UPGRADES, type Design, type Environment, isDeskStyle } from "@agent-office/protocol";
 import { buildLayout, layoutView, OWNER_ID, POD_SIZE, roomsFor, type Desk, type Layout, type Place, type PodInput, type Room } from "./layout.ts";
 import { seasonFor } from "./season.ts";
 import { makeRouter, type Router } from "./router.ts";
@@ -46,6 +48,7 @@ const clip = (value: unknown, max: number): string => {
 /** Everything the office needs to know to dress and seat an agent. */
 export interface Profile {
   nameLocked?: boolean;
+  deskStyle?: PersonView["deskStyle"];
   gender?: PersonView["gender"];
   temporary?: boolean;
   name: string;
@@ -67,6 +70,7 @@ export interface Profile {
 
 /** Long-lived record kept between visits and restarts. */
 export interface Record_ {
+  lastMeal?: string;
   xp: number;
   done: number;
   ok: number;
@@ -77,6 +81,8 @@ export interface Record_ {
 }
 
 export interface SavedState {
+  design?: Design;
+  officeXP?: number;
   stalls?: number;
   monitors?: MonitorView[];
   version: 1;
@@ -110,6 +116,7 @@ type Step =
   | { go: Point; raw?: boolean; mug?: boolean; carry?: boolean; rush?: boolean }
   | {
       effect?: PersonView["effect"];
+      eating?: string;
       occupied?: boolean; washing?: boolean;
       wait: number; pose?: Pose; dir?: number; icon?: Icon; talk?: boolean; conversation?: Conversation;
       /** Say exactly this (instead of a random line). */
@@ -142,6 +149,10 @@ interface Person extends Profile, Record_ {
   interviewRoom?: string;
   gathering?: boolean;
   cleaning?: Cleaning;
+  nextSnack?: number;
+  diningSeat?: number;
+  pickup?: number;
+  eating?: boolean;
   stall?: number;
   sink?: number;
   occupied?: boolean;
@@ -313,6 +324,11 @@ export class Office {
   private conversations: NonNullable<PatchMessage["conversations"]> = [];
   private gone: string[] = [];
   private news: FeedItem[] = [];
+  private environment: Environment;
+  private environmentChanged = false;
+  private weatherCheck = 0;
+  private liveSky?: Environment["sky"];
+  private readonly coordinates = location();
   private layoutChanged = false;
   private boardChanged = false;
   private companyChanged = false;
@@ -332,6 +348,12 @@ export class Office {
     const saved = options.saved;
     this.monitors = saved?.monitors ?? [];
     this.records = saved?.records ?? {};
+    this.environment = {
+      xp: saved?.officeXP ?? Object.values(this.records).reduce((sum,r) => sum + r.xp, 0),
+      design: saved?.design && validDesign(saved.design) ? saved.design : standard,
+      sky: "Clear", liveAvailable: !!this.coordinates, liveOffline: false,
+    };
+    this.updateSky();
     this.stallCount = saved?.stalls ?? 0;
     this.pods = saved?.pods ?? {};
     this.feed = saved?.feed ?? [];
@@ -402,6 +424,7 @@ export class Office {
       p = {
         id,
         ...profile,
+        lastMeal: rec?.lastMeal,
         xp: rec?.xp ?? 0,
         done: rec?.done ?? 0,
         ok: rec?.ok ?? 0,
@@ -428,8 +451,8 @@ export class Office {
         reseat = true;
       }
       if (p.team !== profile.team || p.lead !== profile.lead || p.meetingHost !== profile.meetingHost) reseat = true;
-      if (JSON.stringify([p.name, p.nameLocked, p.gender, p.look, p.traits, p.role, p.url, p.boss]) !==
-          JSON.stringify([profile.name, profile.nameLocked, profile.gender, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
+      if (JSON.stringify([p.deskStyle, p.persona.id, p.name, p.nameLocked, p.gender, p.look, p.traits, p.role, p.url, p.boss]) !==
+          JSON.stringify([profile.deskStyle, profile.persona.id, profile.name, profile.nameLocked, profile.gender, profile.look, profile.traits, profile.role, profile.url, profile.boss])) {
         this.dirty.add(p);
       }
       Object.assign(p, profile);
@@ -609,9 +632,39 @@ export class Office {
     return true;
   }
 
+  editOffice(d: Design): void {
+    if (!validDesign(d) || (d.weather === "Live" && !this.coordinates)) return;
+    const { weather, walls, floor, rugs, hidden, order } = d;
+    this.environment.design = { weather, walls, floor, rugs, order: order?.slice(), hidden: [...hidden] };
+    this.environmentChanged = true;
+    this.updateSky();
+  }
+
+  private updateSky(): void {
+    const env = this.environment;
+    const mode = env.design.weather;
+    const set = (sky: Environment["sky"], offline = false) => {
+      if (env.design.weather !== mode || (env.sky === sky && env.liveOffline === offline)) return;
+      env.sky = sky;
+      env.liveOffline = offline;
+      this.environmentChanged = true;
+    };
+    if (mode === "Live" && this.coordinates) {
+      const show = () => set(this.liveSky ?? simulated(this.now, this.timezone), !this.liveSky);
+      if (this.now < this.weatherCheck) return show();
+      this.weatherCheck = this.now + 900;
+      void currentSky(this.coordinates).catch(() => undefined).then(sky => {
+        this.liveSky = sky;
+        show();
+      });
+    } else if (mode === "Simulated" || mode === "Live") set(simulated(this.now, this.timezone), mode === "Live");
+    else set(mode);
+  }
+
   init(sources: InitMessage["sources"] = []): InitMessage {
     return {
       t: "init",
+      environment: structuredClone(this.environment),
       protocol: PROTOCOL_VERSION,
       now: this.now,
       speed: this.speed,
@@ -636,6 +689,7 @@ export class Office {
     this.started = true;
     if (now - this.lastSeasonCheck > 60) {
       this.lastSeasonCheck = now;
+      this.updateSky();
       const season = this.seasonNow();
       if (season !== this.season) {
         this.season = season;
@@ -718,9 +772,9 @@ export class Office {
   save(): SavedState {
     const records = { ...this.records };
     for (const p of this.people.values()) {
-      records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
+      records[p.id] = { lastMeal: p.lastMeal, xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
     }
-    return { version: 1, stalls: this.stallCount, monitors: this.monitors, records, pods: this.pods, feed: this.feed, work: [...this.work.values()], totals: this.totals };
+    return { version: 1, design: this.environment.design, officeXP: this.environment.xp, stalls: this.stallCount, monitors: this.monitors, records, pods: this.pods, feed: this.feed, work: [...this.work.values()], totals: this.totals };
   }
 
   // ─── Seating ───────────────────────────────────────────────────────────────
@@ -747,7 +801,7 @@ export class Office {
     this.people.delete(p.id);
     this.dirty.delete(p);
     this.gone.push(p.id);
-    this.records[p.id] = { xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
+    this.records[p.id] = { lastMeal: p.lastMeal, xp: p.xp, done: p.done, ok: p.ok, bad: p.bad, ties: p.ties, relationships: p.relationships, since: p.since };
   }
 
   /** Free the desk kept for someone who's gone for good. */
@@ -821,7 +875,7 @@ export class Office {
     // Rooms for everyone with a desk, here or not, so the office keeps its shape while they're out.
     const desked = Object.values(pods).reduce((n, pod) => n + pod.slots.filter(Boolean).length, 0);
     this.stallCount = Math.max(this.stallCount, roomsFor(desked + helpers.size));
-    const layout = buildLayout(inputs, roomsFor(Math.max(present.length - helpers.size, desked)), { stalls: this.stallCount, season: this.season, reception: !!this.managerProfile, savedSites: this.monitors.length });
+    const layout = buildLayout(inputs, roomsFor(Math.max(present.length - helpers.size, desked)), { diners: present.length, stalls: this.stallCount, season: this.season, reception: !!this.managerProfile, savedSites: this.monitors.length });
     const shape = JSON.stringify([layout.W, layout.D, layout.items, layout.pods]);
     const changed = shape !== this.shape;
     if (changed) this.layoutChanged = true;
@@ -1062,7 +1116,7 @@ export class Office {
   private availableAgents(): Person[] {
     return [...this.people.values()].filter(p =>
       p.st === "idle" && p.desk && !p.meeting && !p.checkIn && p.pose !== "nap" && !p.path &&
-      p.stall == null && p.sink == null && !p.conversation && !p.gathering);
+      p.diningSeat == null && p.stall == null && p.sink == null && !p.conversation && !p.gathering);
   }
 
   private cameo(kind: Visitor, m: Person, front: Point[]): void {
@@ -1398,9 +1452,9 @@ export class Office {
       this.repairing = job?.id ?? null;
       if (!job) {
         if (p.flash?.icon === "alert" && p.flash.until > this.now) {
-          return this.queue(p, "Responding to an outage", [{ wait: p.flash.until - this.now, icon: "alert" }, ...sit()]);
+          return this.queue(p, "Responding to an outage", [{ wait: p.flash.until - this.now, icon: "alert" }, ...sit({ wait: 30 })]);
         }
-        return this.queue(p, "Monitoring sites", sit());
+        return this.queue(p, "Monitoring sites", sit({ wait: 30 }));
       }
       const rack = job.slot;
       return this.queue(p, "Repairing " + job.name, [
@@ -1458,9 +1512,24 @@ export class Office {
     const atDesk: Step[] = [{ go: seat }, { wait: between(8, 20), pose: "sit", dir: 0 }];
     if (stayAtDesk) return this.queue(p, "At their desk", atDesk);
 
+    if (this.kitchenBreak(p)) return;
+    if (p.id === "@ops") return this.behave(p);
     const draw = this.random();
     if (draw >= 0.94 && this.bathroomBreak(p)) return;
 
+    if (this.environment.xp >= UPGRADES[0].xp && draw < .09) {
+      const free = this.layout.items.filter(it => it.k === "counter" && installed(this.environment, it.upgrade!) >= 0 &&
+        ![...this.people.values()].some(other => other.spot?.[0] === it.x + .65 && other.spot[1] === it.y + 1.55));
+      if (free.length) {
+        const unit = this.pick(free);
+        const index = installed(this.environment, unit.upgrade!);
+        const spot: Point = [unit.x + .65, unit.y + 1.55];
+        const actions = ["Watering the herbs", "Getting a drink", "Making espresso", "Feeding the fish", "Choosing a snack", "Playing an arcade game"];
+        this.queue(p, actions[index], [{go:spot}, {wait: index === 5 ? 20 : 8, dir:3}, ...atDesk]);
+        p.spot = spot;
+        return;
+      }
+    }
     const likes = Object.entries(p.likes) as Array<[Activity, number]>;
     let roll = (draw < 0.94 ? draw / 0.94 : this.random()) * likes.reduce((sum, [, w]) => sum + w, 0);
     let choice: Activity = "desk";
@@ -1514,7 +1583,7 @@ export class Office {
       case "cooler": {
         // Bring someone else who's at a loose end, if anyone is.
         const friend = this.pick([...this.people.values()].filter((o) =>
-          o !== p && o.st === "idle" && o.desk && !o.meeting && !o.checkIn && o.stall == null && o.sink == null && !o.gathering && !o.act.startsWith("Chatting")));
+          o !== p && o.st === "idle" && o.desk && !o.meeting && !o.checkIn && o.diningSeat == null && o.stall == null && o.sink == null && !o.gathering && !o.act.startsWith("Chatting")));
         const other = friend ? this.near(friend, S.cooler.filter((c) => c !== spot)) : null;
         if (friend && other) {
           const face = (a: Point, b: Point) => (Math.abs(b[0] - a[0]) > Math.abs(b[1] - a[1]) ? (b[0] > a[0] ? 0 : 2) : b[1] > a[1] ? 1 : 3);
@@ -1563,6 +1632,42 @@ export class Office {
     p.spot = spot;
   }
 
+  // Resolve the local date once per minute for the entire roster. An agent
+  // that was busy can still catch the current meal when they become free.
+  private mealClock = "";
+  private meal?: { key: string; name: string };
+  private kitchenBreak(p: Person): boolean {
+    const clock = this.timezone + "/" + Math.floor(this.now / 60);
+    if (clock !== this.mealClock) {
+      this.mealClock = clock;
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: this.timezone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23",
+      }).formatToParts(this.now * 1000);
+      const { year, month, day, hour } = Object.fromEntries(parts.map(v => [v.type, v.value]));
+      const name = +hour >= 18 ? "Dinner" : +hour >= 12 ? "Lunch" : +hour >= 8 ? "Breakfast" : "";
+      this.meal = name ? { key: [year, month, day, name].join("-"), name } : undefined;
+    }
+    const meal = this.meal?.key !== p.lastMeal ? this.meal : undefined;
+    p.nextSnack ??= this.now + 720 + this.random() * 360;
+    if (!meal && this.now < p.nextSnack) return false;
+    const people = [...this.people.values()];
+    const free = (items: unknown[], taken: Set<number | undefined>) => items.map((_, i) => i).filter(i => !taken.has(i));
+    const counters = free(this.layout.food, new Set(people.map(o => o.pickup)));
+    const chairs = free(this.layout.seats, new Set(people.map(o => o.diningSeat)));
+    if (!chairs.length || !counters.length) return false;
+    const pickup = this.pick(counters);
+    const diningSeat = this.pick(chairs);
+    const place = this.layout.seats[diningSeat];
+    this.queue(p, meal?.name ?? "Snack break", [
+      { go: this.layout.food[pickup] }, { wait: 2, dir: 2 },
+      { go: place.at }, { wait: meal ? 45 : 15, pose: "sit", dir: place.dir, eating: meal?.key ?? "snack" },
+      { go: p.desk!.seat }, { wait: 8, pose: "sit", dir: 0 },
+    ]);
+    p.pickup = pickup;
+    p.diningSeat = diningSeat;
+    return true;
+  }
+
   private bathroomBreak(p: Person): boolean {
     const taken = new Set([...this.people.values()].map(o => o.stall));
     const free = this.layout.stalls.map((_, i) => i).filter(i => !taken.has(i));
@@ -1593,6 +1698,8 @@ export class Office {
     // Replacing a plan (including an urgent task) releases both reservations.
     p.gathering = false;
     p.effect = undefined;
+    p.diningSeat = p.pickup = undefined;
+    p.eating = false;
     p.stall = p.sink = undefined;
     p.washing = false;
     const manager = this.extras.get(MANAGER_ID);
@@ -1627,6 +1734,11 @@ export class Office {
     p.effect = undefined;
     if (p.washing) {
       p.sink = undefined;
+      p.act = "At their desk";
+    }
+    if (p.eating) {
+      p.eating = false;
+      p.diningSeat = undefined;
       p.act = "At their desk";
     }
     p.occupied = p.washing = false;
@@ -1692,6 +1804,12 @@ export class Office {
       p.until = this.now + pathLength(p.path) / (this.speed * p.pace);
     } else {
       if (p.id === "@ops" && step.pose === "sit") p.act = "Monitoring sites";
+      if (step.eating) {
+        p.pickup = undefined;
+        p.eating = true;
+        if (step.eating !== "snack") p.lastMeal = step.eating;
+        p.nextSnack = this.now + 720 + this.random() * 360;
+      }
       p.effect = step.effect;
       p.occupied = step.occupied;
       p.washing = step.washing;
@@ -1785,6 +1903,12 @@ export class Office {
   private gain(p: Person, xp: number): void {
     const before = levelFor(p.xp);
     p.xp += xp;
+    this.environment.xp += xp;
+    this.environmentChanged = true;
+    for (const perk of UPGRADES) {
+      if (this.environment.xp >= perk.xp && this.environment.xp - xp < perk.xp)
+        this.post("level", p, `Office unlocked the ${perk.name.toLowerCase()}!`, true);
+    }
     this.dirty.add(p);
     const after = levelFor(p.xp);
     if (after > before) {
@@ -1835,12 +1959,14 @@ export class Office {
       ...(p.kind !== "agent" ? { kind: p.kind } : {}),
       ...(p.pace !== 1 ? { pace: p.pace } : {}),
       ...(p.occupied ? { occupiedStall: p.stall } : p.stall != null ? { stallDoor: p.stall } : {}),
+      ...(p.eating ? { eating: true } : {}),
       ...(p.washing ? { washing: true } : {}),
       ...(p.visitor ? { visitor: p.visitor } : {}),
       ...(p.effect ? { effect: p.effect } : {}),
       ...(p.cleaning ? { cleaning: p.cleaning } : {}),
       ...(p.carry ? { carry: true } : {}),
       ...(p.kind === "agent" || p.kind === "manager" ? { persona: p.persona.label } : {}),
+      deskStyle: p.deskStyle, defaultDesk: isDeskStyle(p.persona.id) ? p.persona.id : "generalist",
       nameLocked: p.nameLocked, gender: p.gender, temporary: p.temporary,
       id: p.id, name: p.name, source: p.source, role: p.role, team: p.team || p.source, look: p.look, traits: p.traits,
       x: p.x ?? 0, y: p.y ?? 0, path: p.path, t0: p.t0, dir: p.dir, pose: p.pose, icon: flash ?? p.icon, mug: p.mug,
@@ -1855,8 +1981,10 @@ export class Office {
   }
 
   private flush(): void {
-    if (!this.monitorsChanged && !this.dirty.size && !this.gone.length && !this.news.length && !this.layoutChanged && !this.boardChanged && !this.companyChanged) return;
+    if (!this.environmentChanged && !this.monitorsChanged && !this.dirty.size && !this.gone.length && !this.news.length && !this.layoutChanged && !this.boardChanged && !this.companyChanged) return;
     const patch: PatchMessage = { t: "patch", now: this.now };
+    if (this.environmentChanged) patch.environment = structuredClone(this.environment);
+    this.environmentChanged = false;
     if (this.monitorsChanged) patch.monitors = this.monitors;
     this.monitorsChanged = false;
     if (this.layoutChanged) patch.layout = layoutView(this.layout);

@@ -9,7 +9,7 @@ import {
   type AgentState,
   type ConnectorEvent,
   type EventBatchResult,
-  type EditAgent,
+  isDeskStyle, type EditAgent,
   type HelloEvent,
   type SourceView,
   type TaskRef,
@@ -267,6 +267,7 @@ export class Hub {
       persona,
       name: cfg.name,
       nameLocked: nameLocked(key, cfg),
+      deskStyle: cfg.deskStyle ?? "auto",
       gender: cfg.gender,
       temporary: this.temporary.has(key) || undefined,
       source: cfg.source,
@@ -295,7 +296,9 @@ export class Hub {
     if (locked && edit.name !== base.name) return "This name is managed by Paperclip.";
     const name = typeof edit.name === "string" ? edit.name.trim() : "";
     if (!locked && (!name || name.length > 60 || /[\x00-\x1f\x7f]/.test(name))) return "Enter a name of 1–60 characters.";
-    const fields = { name: locked ? base.name : name, ...(gender && { gender }), ...(look && { look }) };
+    const style = edit.deskStyle;
+    if (style !== undefined && style !== "auto" && !isDeskStyle(style)) return "Invalid desk style.";
+    const fields = { ...(style && { deskStyle: style }), name: locked ? base.name : name, ...(gender && { gender }), ...(look && { look }) };
     const updated = { ...base, ...fields };
     if (this.temporary.has(id)) this.temporary.set(id, updated);
     else {

@@ -1,3 +1,4 @@
+import { counter } from "./gfx/kitchen.ts";
 import { drawMouse, drawVisitor, drawWindowCleaner } from "./gfx/visitors.ts";
 import { drawCleaning } from "./gfx/cleaning.ts";
 import { IdleDirector } from "./idle.ts";
@@ -115,7 +116,7 @@ export class Renderer {
     const resized = !!this.size && (this.size.W !== layout.W || this.size.D !== layout.D);
     this.size = { W: layout.W, D: layout.D };
     if (!layout.pods.some(p => p.key === this.selectedPod)) this.selectedPod = null;
-    this.floor = buildFloor(layout);
+    this.floor = buildFloor(layout, this.world.environment?.design);
     this.shaftRoof = liftRoof(layout);
     this.bulbs = layout.season === "christmas" ? christmasLights(layout) : [];
     this.items = [];
@@ -132,7 +133,8 @@ export class Renderer {
         });
       } else {
         const sprite =
-          it.k === "mchair" ? meetingChairSprite(it.dir)
+          it.k === "counter" ? counter(it.upgrade!, this.world.environment)
+          : it.k === "mchair" ? meetingChairSprite(it.dir)
           : it.k === "glass" ? glassSprite(it.dir, it.len)
           : it.k === "wall" && it.fullHeight && it.dir === 1 && hall && it.y < hall.y
             ? wcSideSprite(it.len)
@@ -536,6 +538,15 @@ export class Renderer {
     }
 
     if (night > 0) this.applyNight(night, ox, oy, visible);
+    const sky = world.environment?.sky;
+    if (sky && ["Cloudy","Fog","Rain","Storm"].includes(sky)) {
+      w.save();
+      w.globalCompositeOperation = "source-atop";
+      w.fillStyle = sky === "Storm" ? (!reduced && this.anim % 19 > 18.8 ? "#e5f3ff55" : "#27345733")
+        : sky === "Fog" ? "#c4d2df22" : "#43558018";
+      w.fillRect(ox,oy,bw,bh);
+      w.restore();
+    }
     this.updateParticles(dt, reduced, visible);
 
     const now = world.now();
@@ -592,14 +603,29 @@ export class Renderer {
       faceX(w, x, y + i * 0.25, y + i * 0.25 + 0.22, 27, 27 + h, mix([24, 26, 52], [88, 140, 146], day));
       if (day < 0.4 && i % 2) faceX(w, x, y + i * 0.25 + 0.06, y + i * 0.25 + 0.14, 27 + h - 4, 27 + h - 2, "#ffd35a");
     }
+    const sky = this.world.environment?.sky;
+    if (sky === "Fog" || sky === "Cloudy" || sky === "Rain" || sky === "Storm")
+      faceX(w,x,y,y+1.5,27,57,sky === "Fog" ? "#dbebefbb" : sky === "Storm" ? "#29354caa" : "#77899877");
+    if (sky === "Rain" || sky === "Storm" || sky === "Wind") {
+      for (let i = 0; i < (sky === "Storm" ? 28 : 15); i++) {
+        const gust = sky === "Wind";
+        const fy = y + ((i*.377 + y + this.anim * (gust ? 1.3 : .18)) % 1.34);
+        const z = 53 - ((i*7.7 + this.anim * (gust ? 4 : 49)) % 25);
+        faceX(w,x,fy,fy+(gust ? .15 : .065),z,z+(gust ? 2 : 4),gust ? "#cb923e" : "#cceaff");
+      }
+    }
+    if (sky === "Rainbow") {
+      ["#fc816b","#ffd473","#70d291","#6eb4ed","#aa8dd4"].forEach((c,i) =>
+        faceX(w,x,y,y+1.5,54-i*2,56-i*2,c));
+    }
     if (cleaner && cleaner.x === x && cleaner.y === y) {
       drawWindowCleaner(w, cleaner, this.anim, this.world.now() - cleaner.since);
     }
     faceX(w, x, y + 0.71, y + 0.79, 27, 57, "#7a4a30");
     faceX(w, x, y, y + 1.5, 42, 43.5, "#7a4a30");
     faceX(w, x, y - 0.15, y + 1.65, 24, 27, "#a96a42");
-    if (day > 0.3) top(w, 0.4, y + 0.2, 2.6, 1.4, 0, `rgba(255,226,150,${0.2 * day})`);
-    if (this.world.layout?.season === "christmas") {
+    if (day > 0.3 && (!sky || sky === "Clear" || sky === "Rainbow")) top(w, x + 0.4, y + 0.2, 2.6, 1.4, 0, `rgba(255,226,150,${0.2 * day})`);
+    if (sky === "Snow" || (!sky && this.world.layout?.season === "christmas")) {
       // Snow on the sill, and flakes drifting past.
       faceX(w, x, y, y + 1.5, 27, 29, "#fbfbff");
       for (let i = 0; i < 5; i++) {
@@ -618,7 +644,7 @@ export class Renderer {
   private swingDoor(dt: number, walkers: { p: Person; x: number; y: number }[]): void {
     for (const d of this.items) {
       const it = d.item!;
-      if (it.k !== "officedoor" && it.k !== "serverdoor" && it.k !== "wcdoor" && it.k !== "stall") continue;
+      if (it.k !== "officedoor" && it.k !== "kitchendoor" && it.k !== "serverdoor" && it.k !== "wcdoor" && it.k !== "stall") continue;
       if (it.stall != null && this.occupied.has(it.stall)) {
         this.doorOpen.set(it, 0);
         continue;
@@ -671,7 +697,7 @@ export class Renderer {
     const at = (u: number, z: number) => iso(hx + dx * L * u, hy + dy * L * u, z);
     const panel = (u0: number, u1: number, z0: number, z1: number, col: string) => fillPoly(w, [at(u0, z0), at(u1, z0), at(u1, z1), at(u0, z1)], col);
     post(0, 0.1);
-    const [face, dark, glass] = wc || stall ? ["#397b83", "#275969", "#63999c"] : steel ? ["#8d969e", "#6f7880", "#bfe3f0"] : ["#c93f26", "#a93420", "#f7d98a"];
+    const [face, dark, glass] = wc || stall || it.k === "kitchendoor" ? ["#397b83", "#275969", "#63999c"] : steel ? ["#8d969e", "#6f7880", "#bfe3f0"] : ["#c93f26", "#a93420", "#f7d98a"];
     panel(0, 1, 0, H - 1, swing > 0.5 ? dark : face);
     panel(0.15, 0.85, 22, 36, glass);
     panel(0.15, 0.85, 4, 17, dark);
@@ -731,6 +757,17 @@ export class Renderer {
       }
       const dir = p.go ? p.vd! : p.dir;
       w.drawImage(personSprite(p.id, p.look, dir, pose === "sofa" ? "sit" : pose, frame, blink, p.mug, extras), p.px! - 17, p.py! - 42);
+      if (p.eating) {
+        const bite = (1 + Math.sin(this.anim * 3)) / 2;
+        const x = p.px! + (dir === 0 ? 1 : -1) * Math.round(10 - 5 * bite);
+        const y = p.py! - 14 - Math.round(bite * 8);
+        w.fillStyle = p.look.skin;
+        w.fillRect(x - 2, y, 5, 4);
+        w.fillStyle = "#ffbf54";
+        w.fillRect(x - 3, y - 3, 7, 4);
+        w.fillStyle = "#7aab44";
+        w.fillRect(x - 3, y - 1, 7, 1);
+      }
       if (p.washing) {
         const rub = Math.round(Math.sin(this.anim * 12) * 2);
         w.fillStyle = p.look.skin;
@@ -776,7 +813,7 @@ export class Renderer {
       // A reserved desk remains visibly equipped while its agent is away; its
       // dark screen makes offline state unambiguous.
       const stuff = owner
-        ? deskTopSprite(owner.level, owner.look.shirt, christmas)
+        ? deskTopSprite(owner.level, owner.look.shirt, christmas, owner.deskStyle && owner.deskStyle !== "auto" ? owner.deskStyle : owner.defaultDesk)
         : deskTopSprite(1, "#443f4a", false);
       w.drawImage(stuff.img, d.px! + stuff.x, d.py! + stuff.y);
       if (!owner) return;
@@ -805,7 +842,7 @@ export class Renderer {
       } else w.drawImage(chair.img, d.px! + chair.x, d.py! + chair.y);
       return;
     }
-    if (it.k === "officedoor" || it.k === "serverdoor" || it.k === "wcdoor") return this.drawDoor(it);
+    if (it.k === "officedoor" || it.k === "kitchendoor" || it.k === "serverdoor" || it.k === "wcdoor") return this.drawDoor(it);
     if (it.sprite) w.drawImage(it.sprite.img, d.px! + it.sprite.x, d.py! + it.sprite.y);
     if (it.k === "stall") return this.drawDoor(it);
     if (it.k === "xmastree") {
@@ -953,6 +990,11 @@ export class Renderer {
         const s = layout.study;
         const [x, y] = toScreen(...iso(s.x + s.w / 2, s.y + s.h));
         tag(s.name, x, y + 4 * dpr, "rgba(47,94,74,.9)", "#f3e3c2");
+      }
+      const kitchen = layout.areas?.find(a => a.kind === "kitchen");
+      if (kitchen) {
+        const [x, y] = toScreen(...iso(kitchen.x + kitchen.w / 2, kitchen.y + kitchen.h));
+        tag("Kitchen", x, y + 4 * dpr, "rgba(47,94,74,.9)", "#f3e3c2");
       }
       if (layout.servers) {
         const s = layout.servers;

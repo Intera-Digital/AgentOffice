@@ -13,11 +13,38 @@ The main office is a rectangle. Your office, the server room and the meeting roo
 - **Your office** is built on outside the left wall, at the front, as far from the way in as it can be. Its red door opens into the main office, and swings open for anyone going through. The walls are cut away at about head height so you can see in. You sit at your desk facing the door, working away, with bookshelves behind you. You never chat or wander. Agents that need your decision queue outside your door and back up the walkway by the left wall. A light over the door flashes while anyone is waiting. You're written to `office.yaml` under `office.owner` the first time the server starts: change your `name` and `look` there.
 - **The way in**, the lift with reception beside it, is at the right end of the back wall. The back wall always has room for both, however empty the office is.
 - **The server room** is built on behind the back wall, just past the lift, with racks of blinking servers and a steel door. Its walls facing you are cut away at knee height, so you can see all the racks. Ops agents look in on the servers now and then.
-- **Along the back wall** are the kitchen (water cooler and coffee), the task board, and decoration.
+- **Along the back wall** are the coffee counter and water cooler, the task board, and decoration.
 - **Team pods** fill the middle, and **meeting rooms** are built on down the outside of the right wall (see below).
 - **Size:** the office grows to fit and doesn't stay square. It's as small as it can be, without getting much longer one way than the other.
 
 ![The server room: one rack per monitored site, with a down site blinking red and smoking](screenshots/server-room.png)
+
+## Kitchen and meals
+
+The kitchen extends from the near edge of the hall. Its low divider has one swinging door, leaving the outside windows clear. Drinks cabinets, food fridges, cupboards and a microwave wrap around the corner. The kitchen has one four-seat table for every four agents present, rounded up.
+
+Breakfast starts at 8 am, lunch at noon and dinner at 6 pm in the office time zone. Agents take the current meal when free, up to the next meal or midnight. They reserve a free fridge or microwave and a random chair, collect food, sit for 45 seconds and return to work. An agent interrupted before sitting can try again. The server remembers the last meal across restarts.
+
+Idle agents can also get a snack and sit for 15 seconds. The timer varies between 12 and 18 minutes. Work interrupts either kind of break immediately.
+
+## Office design and weather
+
+Open **Office** in the bottom toolbar to change the floor, wall colours, team rugs and weather. Save changes to share the design with everyone. Reset restores the default selections when you save. The server keeps these settings in `office.state.json`.
+
+Simulated weather changes every half hour and includes winter snow. You can also choose a fixed sky. To enable **Live**, set the server environment variable `AGENT_OFFICE_WEATHER` to a latitude and longitude, for example `51.51,-0.13`, then start the server and select Live. In this mode the server sends those coordinates to [Open-Meteo](https://open-meteo.com/en/docs) for current conditions every 15 minutes. If the request fails, the office uses simulated weather until the feed returns.
+
+Every point agents earn also counts towards lifetime office XP. Existing offices start with the sum of their saved records. Agents leaving or being removed do not reduce the total. The Office panel shows progress towards the next unlock.
+
+| Office XP | Kitchen upgrade |
+| ---: | --- |
+| 500 | Herb garden |
+| 1,500 | Drinks dispenser |
+| 3,000 | Espresso bar |
+| 5,000 | Aquarium |
+| 8,000 | Snack machine |
+| 18,000 | Arcade cabinet |
+
+Idle agents visit installed upgrades. Use the tick boxes to hide or restore them and the position selectors to swap counter spaces, from 1 beside the fridges to 6 by the door. Moving an item keeps the aisles clear and costs no XP.
 
 ## Meeting rooms
 
@@ -106,7 +133,7 @@ Upgrades are kept for good. XP is stored in `office.state.json`, so it survives 
 
 ## Client controls
 
-Click an agent, then click their portrait to open **Relationships**. Choose **Edit agent** next to **Back**. Type a name or randomise it, choose Male or Female, and randomise the appearance as often as you like. Gender guides future randomisations. **Save changes** updates the office for everyone and saves the profile in `office.yaml`. Temporary agents keep edits only for their visit. **Cancel** discards the preview.
+Click an agent, then click their portrait to open **Relationships**. Choose **Edit agent** next to **Back**. Choose **Desk style** to preview a workstation. Automatic follows the agent’s persona and uses General for custom personas. A manual choice changes only the equipment and keeps earned desk upgrades. Type a name or randomise it, choose Male or Female, and randomise the appearance as often as you like. Gender guides future randomisations. **Save changes** updates the office for everyone and saves the profile in `office.yaml`. Temporary agents keep edits only for their visit. **Cancel** discards the preview.
 
 Drag to pan and scroll to zoom. Keys: `/` search, `f` fit, `n` names, `p` panel, `+`/`-` zoom, arrow keys pan, `Esc` deselect. URL options: `?tv` hides the controls (for a wall display) and `?hour=22` previews night lighting. The server is chosen when you start the client app with `--server`.
 

@@ -110,7 +110,9 @@ dd{margin:0;overflow-wrap:anywhere}
 .relationships .negative{color:var(--red)}
 
 #card .edit-agent{margin-left:8px}
-.agent-editor .preview{display:grid;place-items:center;background:var(--paper2);margin:12px 0 0;border:2px solid var(--ink);border-bottom:0}
+.agent-editor select{display:block;width:100%;padding:6px;font:inherit;color:inherit;background:var(--paper);border:2px solid var(--ink)}
+.agent-editor .preview canvas+canvas{width:136px;height:96px}
+.agent-editor .preview{display:flex;justify-content:center;place-items:center;background:var(--paper2);margin:12px 0 0;border:2px solid var(--ink);border-bottom:0}
 .agent-editor .preview canvas{width:102px;height:144px;image-rendering:pixelated}
 .agent-editor .shuffle-look{width:100%;justify-content:center}
 .agent-editor>label,.agent-editor legend{display:block;font-weight:700;padding:0;margin:12px 0 4px}
@@ -146,3 +148,19 @@ dd{margin:0;overflow-wrap:anywhere}
 .metrics-key i{flex:none;width:13px;height:13px;border:1px solid}
 .metrics-key span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 @media(max-width:480px){.metrics-controls button{padding:3px 7px;font-size:14px}.metrics-axis span{font-size:11px}}
+
+#customise{width:min(420px,95vw);max-height:90dvh;color:var(--ink);background:var(--paper);border:3px solid;padding:20px;box-shadow:5px 5px #38241d66}
+#customise::backdrop{background:#12293280}
+#customise progress{accent-color:var(--teal);width:100%}
+#customise h3{margin:16px 0 5px}
+#customise .styles{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#customise select{width:100%;display:block;padding:4px;background:#fffaeb}
+#customise .perks>div,#customise .perks label,#customise footer{display:flex;align-items:center;gap:8px}
+#customise .perks select{width:52px;min-height:30px;padding:2px}
+#customise .perks>div{border-top:1px solid #38241d22;padding:5px 0}
+#customise input{min-height:0;width:17px;height:17px;accent-color:var(--teal)}
+#customise .perks span,#customise footer button:nth-child(2){margin-left:auto}
+#customise label:has(:disabled[type=checkbox]){color:var(--soft)}
+#customise p,#customise small{display:block;color:var(--soft);overflow-wrap:anywhere}
+#customise .sky,#customise footer,#customise [role=status]{margin-top:12px}
+#customise footer button:last-child{color:white;background:var(--teal);box-shadow:none}

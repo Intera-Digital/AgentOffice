@@ -1,5 +1,6 @@
 /** Furniture sprites and the static floor (planks, rugs, walls, wall art). */
-import { hasPerk, PERKS, type ItemKind, type LayoutView, type PerkId } from "@agent-office/protocol";
+import { fridge, microwave, drinks, dining } from "./kitchen.ts";
+import { standard, type DeskStyle, hasPerk, PERKS, type ItemKind, type LayoutView, type PerkId } from "@agent-office/protocol";
 import { box, canvas, ctx2d, faceX, faceY, fillPoly, iso, sprite, top, type Ctx, type Sprite } from "./iso.ts";
 
 /** Floor footprint [x0, y0, x1, y1] relative to the item's position, for depth sorting. */
@@ -12,6 +13,12 @@ export const FOOTPRINTS: Partial<Record<ItemKind, [number, number, number, numbe
   rack: [0, 0, 0.75, 0.8],
   plant: [-0.3, -0.3, 0.3, 0.3],
   catbed: [0, 0, 0.1, 0.1],
+  dining: [0,0,1.3,2.6],
+  kitchendoor: [0,-.06,1.4,.02],
+  counter: [0,0,1.3,.9],
+  drinks: [0,0,1.3,.9],
+  fridge: [0,0,.9,1.3],
+  microwave: [0,0,.9,1.3],
   mtable: [0, 0, 1.3, 2.6],
   mchair: [-0.3, -0.3, 0.3, 0.3],
   screen: [-0.2, -0.2, 0.2, 0.2],
@@ -170,6 +177,7 @@ function turn(c: Ctx, turned: boolean) {
 }
 
 const DRAW: Partial<Record<ItemKind, (c: Ctx, turned?: boolean) => void>> = {
+  fridge, microwave, drinks, dining,
   sink(c) {
     // Mirror with a glint, porcelain basin, chrome mixer and soap dispenser.
     faceY(c, 0, 0.06, 1.39, 21, 48, "#3c6570");
@@ -384,11 +392,18 @@ function monitor(c: Ctx, y: number, sticker: string): void {
   faceX(c, 0.62, y + 0.3, y + 0.46, 23, 26, sticker);
 }
 
+const deskBadges: Record<Exclude<DeskStyle, "generalist">, [string, number[]]> = {
+  coder: ["#64fbc2",[16,8,4,8,19]], analyst: ["#67ddff",[1,1,5,21,21]],
+  designer: ["#ff89cc",[3,7,14,28,16]], tester: ["#b6f475",[0,1,2,20,8]],
+  researcher: ["#cca3ff",[14,17,17,14,1]], ops: ["#ff975d",[31,0,31,0,31]],
+  lead: ["#ffd361",[4,14,31,4,4]], writer: ["#fff3c2",[31,0,30,0,24]],
+};
+
 /** The things on an agent's desk, earned level by level. */
-export const deskTopSprite = (level: number, colour: string, christmas = false) => {
+export const deskTopSprite = (level: number, colour: string, christmas = false, style: DeskStyle = "generalist") => {
   const has = (id: PerkId) => hasPerk(level, id);
   const earned = PERKS.filter((k) => level >= k.level).length;
-  return sprite(`top${earned}${colour}${christmas ? "x" : ""}`, (c) => {
+  return sprite(`top${style}${earned}${colour}${christmas ? "x" : ""}`, (c) => {
     if (has("plant") && christmas) {
       // At Christmas the desk plant is a mini tree, with a star; its lights twinkle live.
       box(c, 0.66, 0.08, 14, 0.2, 0.2, 4, "#5a3a2a", "#d9683f", "#b24c2b");
@@ -412,6 +427,39 @@ export const deskTopSprite = (level: number, colour: string, christmas = false) 
       box(c, 0.15, 0.08, 25, 0.3, 0.24, 4, "#ffe9a8", "#f0c24a", "#cc9b2b");
     }
     monitor(c, 0.5, colour);
+    // The backs of the screens face the viewer. Give each team a pixel insignia
+    // and put its equipment on the free edge beside the keyboard and plant.
+    if (style !== "generalist") {
+      const [accent, glyph] = deskBadges[style];
+      faceX(c, .63, .54, 1.22, 19, 30, "#272938");
+      glyph.forEach((row, i) => {
+        for (let j = 0; j < 5; j++) if (row & (16 >> j))
+          faceX(c, .64, .61 + j * .11, .72 + j * .11, 27 - i * 1.6, 29 - i * 1.6, accent);
+      });
+      const slab = (z: number, h: number, ink: string) =>
+        box(c, .69, 1.14, z, .26, .58, h, ink, "#68534c", ink);
+      if (style === "writer" || style === "researcher" || style === "lead") {
+        const books = style === "researcher" ? 3 : style === "writer" ? 2 : 1;
+        for (let i = 0; i < books; i++) {
+          slab(14 + i * 3, 2, "#fff1c8");
+          slab(16 + i * 3, 1, i % 2 ? "#834654" : accent);
+        }
+        top(c, .8, 1.2, .08, .36, 14 + books * 3, "#fff6dc");
+      } else if (style === "designer") {
+        slab(14, 2, "#302842");
+        ["#ef5576","#ffca44","#51c7b1","#8a88ff"].forEach((ink,i) =>
+          top(c,.71,1.16+i*.13,.22,.12,16,ink));
+      } else if (style === "analyst") {
+        [3,7,5,10].forEach((h,i) => box(c,.72,1.18+i*.13,14,.18,.11,h,"#fff2b6",accent,"#267d82"));
+      } else {
+        const n = style === "ops" ? 3 : style === "tester" ? 2 : 1;
+        for (let i = 0; i < n; i++) {
+          slab(14+i*4, 4, "#343244");
+          faceX(c,.96,1.22,1.38,15+i*4,17+i*4, i === 1 ? "#ff9160" : accent);
+        }
+        top(c,.73,1.22,.17,.39,14+n*4,accent);
+      }
+    }
     if (has("screen2")) monitor(c, 1.02, colour);
     if (has("trophy")) {
       box(c, 0.12, 1.18, 14, 0.2, 0.2, 2, "#5b3524", "#5b3524", "#3a2116");
@@ -491,7 +539,7 @@ function bunting(c: Ctx, walls: Wall[], colours: string[]): void {
   alongWalls(c, walls, 63, 64, "#38241d");
 }
 
-export function buildFloor({ W, D, pods, rooms = [], study, servers, items, season, areas: given, walls: givenWalls }: LayoutView): Floor {
+export function buildFloor({ W, D, pods, rooms = [], study, servers, items, season, areas: given, walls: givenWalls }: LayoutView, design = standard): Floor {
   const areas = given ?? [{ kind: "hall" as const, x: 0, y: 0, w: W, h: D }];
   const walls: Wall[] = givenWalls ?? [[0, 0, W, 0], [0, 0, 0, D]];
   const ox = Math.round((D + 0.5) * 16) + 4;
@@ -502,7 +550,20 @@ export function buildFloor({ W, D, pods, rooms = [], study, servers, items, seas
 
   // The slab under each stretch of floor, then the main room's planks.
   for (const a of areas) box(c, a.x, a.y, -9, a.w, a.h, 9, "#b87b48", "#7a4a30", "#5f3826");
-  const planks = ["#c98d56", "#c48750", "#cf945d", "#c18249"];
+  const planks = {
+    Oak: ["#c98d56", "#c48750", "#cf945d", "#c18249", "#b3753f"],
+    Birch: ["#e7c694","#edcea5","#e6c59b","#f0d3a9","#d6af80"],
+    Walnut: ["#925e49","#86523d","#95634b","#885544","#734734"],
+    Slate: ["#89929a","#818c96","#939ca5","#86949c","#687786"],
+    Carpet: ["#697681","#697681","#697681","#697681","#697681"],
+  }[design.floor];
+  const [paint, shade, trim, dark] = {
+    Classic: ["#efd8ab","#c9ac80","#5e9a94","#4d8481"],
+    Coastal: ["#deedf2","#b5c8d2","#547da0","#365672"],
+    Sage: ["#e5e9c5","#c1c6a2","#749068","#546948"],
+    Rose: ["#f7d6c9","#deb6af","#ac6971","#854b5e"],
+    Midnight: ["#73718e","#56526e","#3c405d","#30344b"],
+  }[design.walls];
   for (const hall of areas.filter((a) => a.kind === "hall")) {
     for (let row = 0; row < hall.h * 2; row++) {
       for (let col = 0; col <= Math.ceil(hall.w / 3); col++) {
@@ -515,13 +576,18 @@ export function buildFloor({ W, D, pods, rooms = [], study, servers, items, seas
     for (let row = 1; row < hall.h * 2; row++) {
       const a = iso(hall.x, hall.y + row / 2);
       const b = iso(hall.x + hall.w, hall.y + row / 2);
-      fillPoly(c, [a, b, [b[0], b[1] + 1], [a[0], a[1] + 1]], "#b3753f");
+      fillPoly(c, [a, b, [b[0], b[1] + 1], [a[0], a[1] + 1]], planks[4]);
     }
   }
 
+  for (const a of areas.filter(a => a.kind === "kitchen")) {
+    top(c,a.x,a.y,a.w,a.h,0,"#b0bca9");
+    for (let x=0;x<a.w;x++) for (let y=0;y<a.h;y++)
+      top(c,a.x+x,a.y+y,.96,.96,0,(x+y)%2 ? "#f3e7ca" : "#d1dfd1");
+  }
   // A rug under each pod.
   pods.forEach((pod, i) => {
-    const col = RUGS[i % RUGS.length];
+    const col = RUGS[design.rugs === "Team colours" ? i % RUGS.length : { Forest: 4, Ocean: 5, Berry: 2, Gold: 3 }[design.rugs]];
     top(c, pod.x, pod.y, pod.w, pod.h, 0, col[0]);
     top(c, pod.x + 0.15, pod.y + 0.15, pod.w - 0.3, pod.h - 0.3, 0, col[1]);
     top(c, pod.x + 0.3, pod.y + 0.3, pod.w - 0.6, pod.h - 0.6, 0, col[2]);
@@ -584,18 +650,18 @@ export function buildFloor({ W, D, pods, rooms = [], study, servers, items, seas
 
   // Walls with wainscot, rail and skirting: left walls first, so back walls overlap them at the corners.
   for (const [x0, y0, x1, y1] of walls) {
-    if (y0 !== y1) box(c, x0 - 0.3, y0 - 0.3, 0, 0.3, y1 - y0 + 0.3, 66, "#a98a63", "#c9ac80", "#d9bd8e");
+    if (y0 !== y1) box(c, x0 - 0.3, y0 - 0.3, 0, 0.3, y1 - y0 + 0.3, 66, "#a98a63", shade, "#d9bd8e");
   }
   for (const [x0, y0, x1, y1] of walls) {
-    if (y0 === y1) box(c, x0 - 0.3, y0 - 0.3, 0, x1 - x0 + 0.3, 0.3, 66, "#a98a63", "#efd8ab", "#c0a074");
+    if (y0 === y1) box(c, x0 - 0.3, y0 - 0.3, 0, x1 - x0 + 0.3, 0.3, 66, "#a98a63", paint, "#c0a074");
   }
   for (const [x0, y0, x1, y1] of walls) {
     if (y0 === y1) {
-      faceY(c, y0, x0, x1, 0, 22, "#5e9a94");
-      for (let x = x0 + 0.5; x < x1; x += 0.5) faceY(c, y0, x, x + 0.07, 0, 21, "#528b87");
+      faceY(c, y0, x0, x1, 0, 22, trim);
+      for (let x = x0 + 0.5; x < x1; x += 0.5) faceY(c, y0, x, x + 0.07, 0, 21, dark);
     } else {
-      faceX(c, x0, y0, y1, 0, 22, "#4d8481");
-      for (let y = y0 + 0.5; y < y1; y += 0.5) faceX(c, x0, y, y + 0.07, 0, 21, "#44777a");
+      faceX(c, x0, y0, y1, 0, 22, dark);
+      for (let y = y0 + 0.5; y < y1; y += 0.5) faceX(c, x0, y, y + 0.07, 0, 21, "#00000020");
     }
   }
   for (const [x0, y0, x1, y1] of walls) {
