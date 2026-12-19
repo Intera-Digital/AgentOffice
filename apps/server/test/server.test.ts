@@ -1332,3 +1332,94 @@ test("board counts coalesce within a patch, survive restart and expire", () => {
   restored.taskDone(agent.id, { id: "three", title: "three" });
   assert.deepEqual(restored.init().work?.map(r => r.hour), [restored.now]);
 });
+
+test("desk overrides persist independently of persona and can return to automatic", () => {
+  const { office, hub, path } = setup();
+  hub.ingest({source:"demo", events:[{type:"agent.hello", agent:"a", persona:"writer"}]}, 1000);
+  const p = office.init().people[0];
+  assert.equal(p.defaultDesk, "writer");
+  const edit = {t:"editAgent", id:p.id, name:p.name} as const;
+  assert.ok(hub.editAgent({...edit, deskStyle:"constructor" as never}));
+  assert.equal(hub.editAgent({...edit, deskStyle:"ops"}), undefined);
+  assert.equal(new ConfigStore(path).load().agents[p.id].deskStyle, "ops");
+  assert.equal(office.init().people[0].persona, p.persona);
+  assert.equal(hub.editAgent({...edit, deskStyle:"auto"}), undefined);
+  assert.equal(office.init().people[0].deskStyle, "auto");
+});
+
+test("kitchen seating rounds up, leaves the windows and only routes through the kitchen door", () => {
+  for (const n of [0,1,4,5,9,21,49,100]) {
+    const layout = buildLayout(teamOf(n), roomsFor(n));
+    const hall = layout.areas.find(a => a.kind === "hall")!;
+    const k = layout.areas.find(a => a.kind === "kitchen")!;
+    const door = layout.items.find(i => i.k === "kitchendoor")!;
+    assert.equal(k.y, hall.y + hall.h);
+    assert.equal(door.y, k.y);
+    assert.ok(layout.items.some(i => i.k === "window"));
+    assert.ok(layout.rooms.every(r => !overlaps(k,r)));
+    assert.equal(layout.items.filter(i => i.k === "dining").length, Math.ceil(n/4));
+    assert.equal(layout.seats.length, Math.ceil(n/4)*4);
+    assert.equal(layout.items.filter(i => i.k === "mchair" && i.y > k.y && i.x < k.x+k.w).length, layout.seats.length);
+    const route = makeRouter(layout);
+    for (const goal of [...layout.seats.map(s => s.at), ...layout.food]) {
+      const path = route(...layout.lift, ...goal);
+      assert.deepEqual(path.at(-1),goal);
+      const crossing = path.findIndex(([,y]) => y >= k.y);
+      assert.ok(crossing > 0);
+      const [x,y] = path[crossing-1], [x2,y2] = path[crossing];
+      const at = x + (x2-x)*(k.y-y)/(y2-y);
+      assert.ok(at >= door.x && at <= door.x+1.4, `${n} agents crossed at ${at}, door at ${door.x}`);
+    }
+  }
+});
+
+test("office XP migrates, aggregates across agents and preserves unlocks and design on restart", () => {
+  const {office, hub} = setup();
+  for (let i=0; i<25; i++) hub.ingest({source:"demo",events:[
+    { type:"task.done", agent:String(i%2), task:{id:String(i), title:"Build"} },
+  ]}, 1000+i);
+  assert.equal(office.init().environment!.xp,500);
+  assert.equal(office.init().feed.filter(f => f.text.includes("Office unlocked")).length,1);
+  const design = {...office.init().environment!.design, weather:"Snow", floor:"Birch", hidden:[0]} as const;
+  office.editOffice({...design,hidden:[0]});
+  office.editOffice({...design,hidden:[-1]});
+  const legacy = office.save();
+  delete legacy.officeXP;
+  const restored = new Office({name:"Test", timezone:"UTC", speed:2, saved:legacy});
+  assert.deepEqual(restored.init().environment,office.init().environment);
+  const saved = restored.save();
+  saved.records = {};
+  assert.equal(new Office({name:"Test",timezone:"UTC",speed:2,saved}).init().environment!.xp,500);
+});
+
+test("agents eat three local meals, reserve distinct seats, snack and rush back for work", () => {
+  const {office,hub} = setup();
+  office.timezone = "Asia/Tokyo";
+  const start = Date.parse("2026-06-01T08:00:00+09:00")/1000;
+  office.tick(start);
+  hub.ingest({source:"demo",events:["a","b","c","d","e"].map(agent => ({type:"agent.hello",agent}))},start);
+  for (const [hour, name] of [[0,"Breakfast"],[4,"Lunch"],[10,"Dinner"]] as const) {
+    const ate = new Set<string>();
+    for (let t=start+hour*3600;t<start+hour*3600+300;t++) {
+      office.tick(t);
+      const diners = office.init().people.filter(p => p.eating);
+      assert.equal(new Set(diners.map(p => [p.x,p.y].join())).size, diners.length);
+      for (const p of diners) if (p.act === name) {
+        assert.equal(p.pose,"sit");
+        ate.add(p.id);
+      }
+    }
+    assert.equal(ate.size,5,name);
+  }
+  for (let t=start+36300;t<start+37500;t++) {
+    office.tick(t);
+    const diner = office.init().people.find(p => p.eating && p.act === "Snack break");
+    if (!diner) continue;
+    office.status(diner.id,{state:"working"});
+    assert.ok(!find(office,diner.id)!.eating);
+    run(office,t,60);
+    assert.equal(find(office,diner.id)!.pose,"type");
+    return;
+  }
+  assert.fail("no snack break");
+});

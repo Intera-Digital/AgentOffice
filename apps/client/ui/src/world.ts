@@ -15,6 +15,7 @@ import type {
   SourceView,
   Totals,
 } from "@agent-office/protocol";
+import { UPGRADES } from "@agent-office/protocol";
 import { clearPeopleCache } from "./gfx/characters.ts";
 import { clamp } from "./gfx/iso.ts";
 
@@ -46,6 +47,7 @@ export class World {
   chatResults = new Map<string, { delta: 1 | -1; start: number; partner: string }>();
   cats = new Map<string, Cat>();
   monitors: NonNullable<InitMessage["monitors"]> = [];
+  environment?: InitMessage["environment"];
   layout: LayoutView | null = null;
   feed: FeedItem[] = [];
   board: Board = [[], [], []];
@@ -85,6 +87,7 @@ export class World {
     for (const p of m.people) this.people.set(p.id, p);
     for (const c of m.cats) this.cats.set(c.id, c);
     const first = !this.layout;
+    this.environment = m.environment;
     this.layout = m.layout;
     this.events.layout?.(m.layout, first);
     this.events.changed?.();
@@ -94,6 +97,13 @@ export class World {
     // Drift towards the server clock slowly so walkers don't jump.
     this.skew += clamp(m.now - Date.now() / 1000 - this.skew, -0.05, 0.05);
     if (m.monitors) this.monitors = m.monitors;
+    if (m.environment) {
+      const old = this.environment;
+      this.environment = m.environment;
+      const changed = !old || JSON.stringify(old.design) !== JSON.stringify(m.environment.design) ||
+        UPGRADES.some(u => old.xp < u.xp && m.environment!.xp >= u.xp);
+      if (changed && this.layout && !m.layout) this.events.layout?.(this.layout, false);
+    }
     if (m.layout) {
       this.layout = m.layout;
       this.events.layout?.(m.layout, false);

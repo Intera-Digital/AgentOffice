@@ -248,10 +248,18 @@ export type Point = [number, number];
 
 export type Gender = "male" | "female";
 
+export const DESKS = {
+  coder: "Developer", writer: "Writer", analyst: "Analyst", tester: "Tester",
+  designer: "Designer", researcher: "Researcher", ops: "DevOps", lead: "Manager", generalist: "General",
+};
+export type DeskStyle = keyof typeof DESKS;
+export const isDeskStyle = (v: unknown): v is DeskStyle => typeof v === "string" && Object.hasOwn(DESKS, v);
+
 export interface EditAgent {
   t: "editAgent";
   id: string;
   name: string;
+  deskStyle?: DeskStyle | "auto";
   gender?: Gender;
   look?: import("./appearance.ts").Appearance;
 }
@@ -263,12 +271,15 @@ export interface AgentEditResult {
 }
 
 export interface PersonView {
+  eating?: boolean;
   nameLocked?: boolean;
+  deskStyle?: DeskStyle | "auto";
   gender?: Gender;
   temporary?: boolean;
   id: string;
   /** Not an agent: the office manager, or a visitor passing through. */
   kind?: "manager" | "visitor" | "owner";
+  defaultDesk?: DeskStyle;
   /** The persona's name, for the card ("Writer"). */
   persona?: string;
   /** Walking speed multiplier (rushing back to work is faster). Default 1. */
@@ -341,6 +352,7 @@ export type ItemKind =
   // Solid wall sections (dir and len, like glass); your office's red door, and
   // the server room's door. A door stands in a wall along x and opens towards
   // -y, or with dir 1 along y, opening towards -x.
+  | "kitchendoor" | "dining" | "drinks" | "fridge" | "microwave" | "counter"
   | "wcdoor" | "stall" | "sink" | "wall" | "officedoor" | "serverdoor";
 
 /**
@@ -348,7 +360,7 @@ export type ItemKind =
  * office, a meeting room, the server room).
  */
 export interface AreaView {
-  kind: "hall" | "study" | "meeting" | "server" | "bathroom";
+  kind: "hall" | "study" | "meeting" | "server" | "bathroom" | "kitchen";
   x: number;
   y: number;
   w: number;
@@ -359,6 +371,7 @@ export interface AreaView {
 export type Season = "christmas" | "halloween" | "valentine";
 
 export interface LayoutItem {
+  upgrade?: number;
   stall?: number;
   fullHeight?: boolean;
   rack?: number;
@@ -477,7 +490,10 @@ export interface MonitorView {
   at: number;
 }
 
+export * from "./office-design.ts";
+import type { Environment } from "./office-design.ts";
 export interface InitMessage {
+  environment?: Environment;
   monitors?: MonitorView[];
   t: "init";
   protocol: number;
@@ -496,6 +512,7 @@ export interface InitMessage {
 }
 
 export interface PatchMessage {
+  environment?: Environment;
   /** One-shot results, including chats at the relationship score limits. */
   conversations?: Array<{ participants: [string, string]; delta: 1 | -1 }>;
   monitors?: MonitorView[];

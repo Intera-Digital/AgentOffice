@@ -14,6 +14,7 @@ import { askPassword } from "./login.ts";
 import { Renderer } from "./renderer.ts";
 import { Metrics } from "./metrics.ts";
 import { Panel } from "./ui.ts";
+import { officePanel } from "./design.ts";
 import { World } from "./world.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
@@ -45,6 +46,7 @@ const world = new World({
   celebrate: (p, n) => renderer?.celebrate(p, n),
   changed: () => panel?.invalidate(),
 });
+const refreshDesign = officePanel(world, message => connection.send(message));
 const metrics = new Metrics(world);
 renderer = new Renderer(world, $<HTMLCanvasElement>("#office"), {
   onBoard: () => metrics.open(),
@@ -74,6 +76,7 @@ const connection = connect(relayUrl(), {
       if (m.work) metrics.update(m.work);
     } else if (m.t === "agentEditResult") panel!.editResult(m);
     else if (m.t === "sources") world.setSources(m.sources);
+    if ((m.t === "patch" || m.t === "init") && m.environment) refreshDesign();
   },
   online: (up, reason) => {
     if (!up) panel!.setOnline(false, reason); // up is reported when init arrives
@@ -107,7 +110,7 @@ else if (innerWidth < 760) setWide(true);
 
 addEventListener("keydown", (e) => {
   const target = e.target as HTMLElement;
-  if (target.closest(".agent-editor, #metrics")) return;
+  if (target.closest(".agent-editor, #metrics, #customise")) return;
   if (target.matches("input, select")) {
     if (e.key === "Escape") {
       panel!.clearSearch();

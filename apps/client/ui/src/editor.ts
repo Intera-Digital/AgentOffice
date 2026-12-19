@@ -1,4 +1,5 @@
-import type { EditAgent, Gender, PersonView } from "@agent-office/protocol";
+import { deskSprite, deskTopSprite } from "./gfx/furniture.ts";
+import { DESKS, isDeskStyle, type EditAgent, type Gender, type PersonView } from "@agent-office/protocol";
 import { previewLook, randomAppearance, type Appearance } from "@agent-office/protocol/appearance";
 import { personSprite } from "./gfx/characters.ts";
 
@@ -26,6 +27,7 @@ export function agentEditor(p: PersonView, send: (edit: EditAgent) => boolean, b
       <input id="agent-name" required maxlength="60" autocomplete="off">
       <button type="button" class="shuffle-name" aria-label="Randomise name">Randomise</button>
     </div>
+    <label>Desk style<select name="desk"></select></label>
     <fieldset class="gender">
       <legend>Gender</legend>
       <label><input type="radio" name="gender" value="male"> Male</label>
@@ -53,11 +55,25 @@ export function agentEditor(p: PersonView, send: (edit: EditAgent) => boolean, b
     radio.checked = radio.value === gender;
     radio.onchange = () => { gender = radio.value as Gender; };
   }
+  const desk = form.querySelector("select")!;
+  const fallback = p.defaultDesk ?? "generalist";
+  desk.add(new Option(`Automatic (${DESKS[fallback]})`, "auto"));
+  for (const [id, label] of Object.entries(DESKS)) desk.add(new Option(label, id));
+  desk.value = p.deskStyle ?? "auto";
   const draw = () => {
     const look = appearance ? previewLook(appearance) : p.look;
     const sprite = personSprite(null, look, 0, "stand", 0, false, false);
-    preview.replaceChildren(sprite);
+    const table = document.createElement("canvas");
+    table.width = 68;
+    table.height = 48;
+    const ctx = table.getContext("2d")!;
+    for (const part of [deskSprite(look.shirt, look.shirt2, p.level),
+      deskTopSprite(p.level, look.shirt, false, isDeskStyle(desk.value) ? desk.value : fallback)]) {
+      ctx.drawImage(part.img, 42 + part.x, 30 + part.y);
+    }
+    preview.replaceChildren(sprite, table);
   };
+  desk.onchange = draw;
   draw();
   form.querySelector<HTMLButtonElement>(".shuffle-look")!.onclick = () => {
     const previous = appearance ? previewLook(appearance) : p.look;
@@ -80,7 +96,7 @@ export function agentEditor(p: PersonView, send: (edit: EditAgent) => boolean, b
     timer = undefined;
     if (!problem) return back();
     error.textContent = problem;
-    for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")) control.disabled = false;
+    for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button, select")) control.disabled = false;
   }
   form.onsubmit = e => {
     e.preventDefault();
@@ -89,11 +105,11 @@ export function agentEditor(p: PersonView, send: (edit: EditAgent) => boolean, b
       name.focus();
       return;
     }
-    if (!send({ t: "editAgent", id: p.id, name: p.nameLocked ? p.name : name.value.trim(), gender, look: appearance })) {
+    if (!send({ t: "editAgent", id: p.id, name: p.nameLocked ? p.name : name.value.trim(), gender, deskStyle: isDeskStyle(desk.value) ? desk.value : "auto", look: appearance })) {
       return finish("Offline. Reconnect and try again.");
     }
     error.textContent = "Saving…";
-    for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")) control.disabled = true;
+    for (const control of form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button, select")) control.disabled = true;
     timer = setTimeout(() => finish("Save not confirmed. Check your connection and try again."), 8000);
   };
   return { id: p.id, nameLocked: p.nameLocked, form, finish, get saving() { return timer !== undefined; } };

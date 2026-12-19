@@ -165,7 +165,8 @@ export function createHttpServer({ hub, office, log, now, tls }: HttpOptions): H
       if (binary || ws.readyState !== ws.OPEN) return;
       let msg;
       try { msg = JSON.parse(String(data)); } catch { return; }
-      if (msg?.t === "deletePod" && typeof msg.key === "string" && Array.isArray(msg.members)) {
+      if (msg?.t === "editOffice") office.editOffice(msg.design);
+      else if (msg?.t === "deletePod" && typeof msg.key === "string" && Array.isArray(msg.members)) {
         hub.deletePod(msg.key, msg.members);
       } else if (msg?.t === "editAgent" && typeof msg.id === "string") {
         const error = hub.editAgent(msg);

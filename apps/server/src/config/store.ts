@@ -241,7 +241,7 @@ export class ConfigStore extends EventEmitter<ConfigStoreEvents> {
   }
 
   /** Commit just the edited fields, preserving comments and pending registrations. */
-  editAgent(key: string, fields: Pick<AgentConfig, "name" | "gender" | "look">, base: AgentConfig): void {
+  editAgent(key: string, fields: Pick<AgentConfig, "name" | "gender" | "look" | "deskStyle">, base: AgentConfig): void {
     if (this.invalidFile || readFileSync(this.path, "utf8") !== this.lastWritten) {
       throw new ConfigError("office.yaml has changed. Check the file and try again.");
     }
